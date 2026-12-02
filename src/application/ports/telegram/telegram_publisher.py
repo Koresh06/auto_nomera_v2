@@ -8,6 +8,10 @@ class PublishResult:
     message_id: int
 
 
+class PublicationDeliveryError(Exception):
+    """Telegram rejected the publication or its delivery could not be confirmed."""
+
+
 class TelegramPublisher(Protocol):
     async def publish_photo(
         self,

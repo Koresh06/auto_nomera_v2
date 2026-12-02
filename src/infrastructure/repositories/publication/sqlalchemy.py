@@ -59,6 +59,17 @@ class SQLAlchemyPublicationRepo(PublicationRepository):
         model = result.scalar_one_or_none()
         return model.to_entity() if model else None
 
+    async def get_by_id_for_update(self, publication_id: int) -> Publication | None:
+        query = (
+            select(PublicationModel)
+            .where(PublicationModel.id == publication_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        result = await self._session.execute(query)
+        model = result.scalar_one_or_none()
+        return model.to_entity() if model else None
+
     async def create(self, publication: Publication) -> Publication:
         model = PublicationModel.from_entity(publication)
         self._session.add(model)

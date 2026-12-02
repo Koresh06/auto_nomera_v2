@@ -28,6 +28,7 @@ class TaskQueueScheduler(Scheduler):
         *,
         publication_id: int,
         run_at_utc: datetime,
+        commit: bool = True,
     ) -> None:
         pub = await self._publication_repo.get_by_id(publication_id)
         if pub is None:
@@ -53,7 +54,8 @@ class TaskQueueScheduler(Scheduler):
             )
         pub.set_scheduler_job(job_id)
         await self._publication_repo.save(pub)
-        await self._transaction_manager.commit()
+        if commit:
+            await self._transaction_manager.commit()
 
     async def cancel_publication(self, *, publication_id: int) -> None:
         pub = await self._publication_repo.get_by_id(publication_id)

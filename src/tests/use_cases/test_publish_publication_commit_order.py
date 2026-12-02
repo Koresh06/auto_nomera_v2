@@ -1,34 +1,24 @@
-"""
-Regression test for AUD-08: PublishPublicationUseCase used to commit the
-PUBLISHING transition only once, at the very end of the method — after the
-Telegram API call. If the worker crashed (or the stream message was
-redelivered, or two workers raced on the same task) between the Telegram
-send and that final commit, the DB would roll back to SCHEDULED while the
-post had already gone out, and a retry/redelivery would publish it again.
-
-The fix commits mark_publishing() immediately, before any Telegram call, so
-a second concurrent/redelivered attempt sees the already-committed
-PUBLISHING status and fails fast at mark_publishing()'s own domain guard
-(status must be SCHEDULED) instead of silently sending a second post.
-"""
+"""Publication claims, send failures and broker redelivery."""
 
 from datetime import datetime, timezone
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from src.application.ports.telegram.telegram_publisher import PublicationDeliveryError
 from src.application.use_cases.publication.publish_publication import (
     PublishPublicationRequest,
     PublishPublicationUseCase,
 )
 from src.domain.entities.ad import Ad
 from src.domain.entities.publication import Publication
+from src.domain.entities.publication_service import PublicationService
 from src.domain.entities.region import Region
 from src.domain.entities.user import User
 from src.domain.enums.ad import AdStatus, AdType
 from src.domain.enums.publication import PublicationStatus
+from src.domain.enums.publication_service import PublicationServiceType
 from src.domain.enums.role import UserRole
-from src.domain.exceptions.publication import InvalidPublicationState
 from src.domain.services.ad.ad_text_renderer import AdTextRenderer
 from src.domain.services.publication.publish_time_resolver import PublishTimeResolver
 from src.domain.value_objects.contacts import Contacts
@@ -44,6 +34,9 @@ class FakePublicationRepo:
 
     async def get_by_id(self, publication_id: int) -> Publication | None:
         return self._store.get(publication_id)
+
+    async def get_by_id_for_update(self, publication_id: int) -> Publication | None:
+        return await self.get_by_id(publication_id)
 
     async def save(self, publication: Publication) -> None:
         self._store[publication.id] = publication
@@ -181,22 +174,60 @@ async def test_publishing_status_is_committed_before_telegram_call():
     )
 
 
-async def test_redelivery_while_already_publishing_raises_instead_of_reposting():
-    """AUD-08's actual protection: once a publication is (committed) in
-    PUBLISHING, a second invocation for the same publication_id must not
-    silently publish a second time — it must fail at the domain guard."""
+async def test_redelivery_while_already_publishing_skips_the_send():
     pub = Publication(id=1, ad_id=1, region_id=1, status=PublicationStatus.PUBLISHING)
-    pub_repo = FakePublicationRepo(pub)
     events: list[str] = []
     use_case = build_use_case(
-        events, pub_repo, make_store_ad(), make_region(), make_user()
+        events, FakePublicationRepo(pub), make_store_ad(), make_region(), make_user()
     )
 
-    with pytest.raises(InvalidPublicationState):
-        await use_case(
-            PublishPublicationRequest(
-                publication_id=1, now_utc=datetime.now(timezone.utc)
-            )
-        )
+    await use_case(PublishPublicationRequest(publication_id=1))
 
-    assert "telegram_publish" not in events
+    assert not events
+    assert pub.status == PublicationStatus.PUBLISHING
+
+
+async def test_unconfirmed_send_is_recorded_and_redelivery_does_not_resend():
+    pub = Publication(id=1, ad_id=1, region_id=1, status=PublicationStatus.SCHEDULED)
+    use_case = build_use_case(
+        [], FakePublicationRepo(pub), make_store_ad(), make_region(), make_user()
+    )
+    send = AsyncMock(side_effect=PublicationDeliveryError("Request timeout error"))
+    use_case.telegram.publish_text = send
+
+    await use_case(PublishPublicationRequest(publication_id=1))
+    await use_case(PublishPublicationRequest(publication_id=1))
+
+    assert pub.status == PublicationStatus.FAILED
+    assert pub.channel_message_id is None
+    send.assert_awaited_once()
+
+
+async def test_pin_failure_does_not_repeat_channel_send():
+    pub = Publication(
+        id=1,
+        ad_id=1,
+        region_id=1,
+        status=PublicationStatus.SCHEDULED,
+        services=[
+            PublicationService(type=PublicationServiceType.PIN, params={"days": 1})
+        ],
+    )
+    events: list[str] = []
+    use_case = build_use_case(
+        events, FakePublicationRepo(pub), make_store_ad(), make_region(), make_user()
+    )
+    use_case.telegram.pin_message = AsyncMock(side_effect=[RuntimeError("pin"), None])
+    use_case.scheduler = MagicMock(schedule_unpin=AsyncMock())
+    request = PublishPublicationRequest(publication_id=1)
+
+    with pytest.raises(RuntimeError, match="pin"):
+        await use_case(request)
+
+    assert pub.status == PublicationStatus.PUBLISHED
+    assert pub.channel_message_id == 999
+    await use_case(request)
+
+    assert events.count("telegram_publish") == 1
+    assert not pub.has_active_service(PublicationServiceType.PIN)
+    use_case.scheduler.schedule_unpin.assert_awaited_once()

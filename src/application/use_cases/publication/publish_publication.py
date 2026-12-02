@@ -12,7 +12,10 @@ from src.application.ports.publication.scheduler import Scheduler
 from src.application.ports.publication_service.image_processor import ImageProcessor
 from src.application.ports.region.region_repo import RegionRepository
 from src.application.ports.tasks.task_queue import TaskQueue
-from src.application.ports.telegram.telegram_publisher import TelegramPublisher
+from src.application.ports.telegram.telegram_publisher import (
+    PublicationDeliveryError,
+    TelegramPublisher,
+)
 from src.application.ports.user.user_repo import UserRepository
 from src.application.use_cases.base import UseCase, UseCaseRequest
 from src.core.config import AppSettings
@@ -58,7 +61,7 @@ class PublishPublicationUseCase(UseCase[PublishPublicationRequest, None]):
     async def __call__(self, command: PublishPublicationRequest) -> None:
         now = command.now_utc or datetime.now(timezone.utc)
 
-        pub = await self.publication_repo.get_by_id(command.publication_id)
+        pub = await self.publication_repo.get_by_id_for_update(command.publication_id)
         logger.info(
             f"[Publish] pub_id={command.publication_id} status={pub.status if pub else None}"
         )
@@ -66,7 +69,9 @@ class PublishPublicationUseCase(UseCase[PublishPublicationRequest, None]):
         if pub is None:
             for _ in range(3):
                 await asyncio.sleep(1)
-                pub = await self.publication_repo.get_by_id(command.publication_id)
+                pub = await self.publication_repo.get_by_id_for_update(
+                    command.publication_id
+                )
                 if pub is not None:
                     break
 
@@ -77,14 +82,14 @@ class PublishPublicationUseCase(UseCase[PublishPublicationRequest, None]):
             )
             return
 
-        if pub.status in (
-            PublicationStatus.PUBLISHED,
-            PublicationStatus.CANCELED,
-            PublicationStatus.REPLACED,
+        if pub.status not in (PublicationStatus.SCHEDULED, PublicationStatus.PUBLISHED):
+            logger.info("[Publish:skip] pub_id=%s status=%s", pub.id, pub.status)
+            return
+
+        if pub.status == PublicationStatus.PUBLISHED and not (
+            pub.has_active_service(PublicationServiceType.PIN)
+            or pub.has_active_service(PublicationServiceType.AUTOPUBLISH)
         ):
-            logger.info(
-                f"[Publish:skip] pub_id={pub.id} status={pub.status} — already done"
-            )
             return
 
         ad = await self.ad_repo.get_by_id(pub.ad_id)
@@ -115,58 +120,17 @@ class PublishPublicationUseCase(UseCase[PublishPublicationRequest, None]):
             pre_publication_window_hours=self.settings.app.pre_publication_window_hours,
         )
 
-        # 1) HIGHLIGHT — до публикации
-        highlight_svc = _get_active_service(pub, PublicationServiceType.HIGHLIGHT)
-        if highlight_svc is not None and ad.ad_type != AdType.STORE:
-            await STRATEGIES[PublicationServiceType.HIGHLIGHT].apply(
-                pub, highlight_svc, ctx
-            )
-            await self.publication_repo.save(pub)
-
-        # помечаем PRIORITY_PUBLISH использованной, если она есть — сама публикация
-        # "вне очереди" уже случилась фактом вызова этого юзкейса
-        priority_svc = _get_active_service(pub, PublicationServiceType.PRIORITY_PUBLISH)
-        if priority_svc is not None:
-            priority_svc.mark_used()
-            await self.publication_repo.save(pub)
-
-        # AUD-08: коммитим переход в PUBLISHING здесь — прямо перед вызовом
-        # Telegram API, а не в самом конце метода. mark_publishing() требует
-        # status==SCHEDULED: если сообщение было доставлено повторно
-        # (at-least-once брокер) или два воркера дёрнули одну задачу
-        # параллельно, второй заход увидит уже закоммиченный PUBLISHING и
-        # упадёт на этой же проверке, а не отправит дублирующийся пост в
-        # канал. Коммит максимально отложен (после всех lookup'ов и
-        # HIGHLIGHT), чтобы транзиентный сбой ДО этой точки откатывался
-        # целиком в SCHEDULED и был безопасен для повторной попытки.
-        pub.mark_publishing()
-        await self.publication_repo.save(pub)
-        await self.transaction_manager.commit()
-
-        # 2) публикация в канал
-        if ad.ad_type == AdType.STORE:
-            result = await self.telegram.publish_text(
-                channel_id=region.channel_id,
-                text=text,
-            )
-        else:
-            image_file_id = ctx.highlight_file_id or (
-                ad.content.image_file_id if ad.content else None
-            )
-            if not image_file_id:
-                pub.mark_failed()
-                await self.publication_repo.save(pub)
-                await self.transaction_manager.commit()
+        if pub.status == PublicationStatus.SCHEDULED:
+            await self._send_to_channel(pub, ctx, now)
+            if pub.status != PublicationStatus.PUBLISHED:
                 return
 
-            result = await self.telegram.publish_photo(
-                channel_id=region.channel_id,
-                image_file_id=image_file_id,
-                caption=text,
+            # PIN/AUTOPUBLISH can be retried independently of the channel send.
+            pub = await self.publication_repo.get_by_id_for_update(
+                command.publication_id
             )
-
-        pub.mark_published(message_id=result.message_id, published_at_utc=now)
-        await self.publication_repo.save(pub)
+            if pub is None or pub.status != PublicationStatus.PUBLISHED:
+                return
 
         # 3) PIN — после публикации
         pin_svc = _get_active_service(pub, PublicationServiceType.PIN)
@@ -183,7 +147,64 @@ class PublishPublicationUseCase(UseCase[PublishPublicationRequest, None]):
             await self.publication_repo.save(pub)
 
         await self.transaction_manager.commit()
-        logger.info(f"[Publish:done] pub_id={pub.id} message_id={result.message_id}")
+
+    async def _send_to_channel(
+        self, pub: Publication, ctx: ServiceContext, now: datetime
+    ) -> None:
+        ad = ctx.ad
+        highlight_svc = _get_active_service(pub, PublicationServiceType.HIGHLIGHT)
+        if highlight_svc is not None and ad.ad_type != AdType.STORE:
+            await STRATEGIES[PublicationServiceType.HIGHLIGHT].apply(
+                pub, highlight_svc, ctx
+            )
+
+        image_file_id = ctx.highlight_file_id or (
+            ad.content.image_file_id if ad.content else None
+        )
+        if ad.ad_type != AdType.STORE and not image_file_id:
+            pub.mark_failed()
+            await self.publication_repo.save(pub)
+            await self.transaction_manager.commit()
+            return
+
+        # The row lock serializes claims. Commit before sending, so a worker
+        # crash after Telegram accepts the post cannot trigger a second send.
+        pub.mark_publishing()
+        await self.publication_repo.save(pub)
+        await self.transaction_manager.commit()
+
+        try:
+            if image_file_id and ad.ad_type != AdType.STORE:
+                result = await self.telegram.publish_photo(
+                    channel_id=ctx.region.channel_id,
+                    image_file_id=image_file_id,
+                    caption=ctx.caption,
+                )
+            else:
+                result = await self.telegram.publish_text(
+                    channel_id=ctx.region.channel_id,
+                    text=ctx.caption,
+                )
+        except PublicationDeliveryError as exc:
+            pub.mark_failed()
+            await self.publication_repo.save(pub)
+            await self.transaction_manager.commit()
+            logger.error(
+                "[Publish:failed] pub_id=%s channel_id=%s: %s",
+                pub.id,
+                ctx.region.channel_id,
+                exc,
+            )
+            return
+
+        priority_svc = _get_active_service(pub, PublicationServiceType.PRIORITY_PUBLISH)
+        if priority_svc is not None:
+            priority_svc.mark_used()
+
+        pub.mark_published(message_id=result.message_id, published_at_utc=now)
+        await self.publication_repo.save(pub)
+        await self.transaction_manager.commit()
+        logger.info("[Publish:done] pub_id=%s message_id=%s", pub.id, result.message_id)
 
 
 def _get_active_service(

@@ -8,6 +8,7 @@ class Scheduler(Protocol):
         *,
         publication_id: int,
         run_at_utc: datetime,
+        commit: bool = True,
     ) -> None:
         """Поставить задачу на публикацию."""
         ...

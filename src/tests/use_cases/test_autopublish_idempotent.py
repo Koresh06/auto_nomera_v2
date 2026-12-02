@@ -58,7 +58,9 @@ class FakeScheduler:
     def __init__(self) -> None:
         self.scheduled: list[int] = []
 
-    async def schedule_publication(self, *, publication_id: int, run_at_utc) -> None:
+    async def schedule_publication(
+        self, *, publication_id: int, run_at_utc, commit: bool = True
+    ) -> None:
         self.scheduled.append(publication_id)
 
 

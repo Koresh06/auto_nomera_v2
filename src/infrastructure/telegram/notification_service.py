@@ -2,11 +2,12 @@ import asyncio
 import logging
 from aiogram import Bot
 from aiogram.exceptions import (
-    TelegramBadRequest,
     TelegramForbiddenError,
-    TelegramRetryAfter,
+    TelegramAPIError,
 )
 from aiogram.types import InlineKeyboardMarkup
+
+from src.infrastructure.telegram.retry import retry_telegram
 
 from src.application.services.notification.notification_service import (
     NotificationService,
@@ -43,6 +44,34 @@ class AiogramNotificationService(NotificationService):
                 disable_web_page_preview=True,
             )
 
+    async def _notify(
+        self,
+        *,
+        chat_id: int,
+        text: str,
+        photo_id: str | None = None,
+        reply_markup: InlineKeyboardMarkup | None = None,
+    ) -> None:
+        try:
+            await retry_telegram(
+                lambda: self._send(
+                    chat_id=chat_id,
+                    text=text,
+                    photo_id=photo_id,
+                    reply_markup=reply_markup,
+                )
+            )
+        except TelegramForbiddenError:
+            logger.info("[NotificationService] chat_id=%s blocked the bot", chat_id)
+        except TelegramAPIError as exc:
+            logger.warning(
+                "[NotificationService] delivery failed chat_id=%s: %s", chat_id, exc
+            )
+        except Exception:
+            logger.exception(
+                "[NotificationService] unexpected error notifying chat_id=%s", chat_id
+            )
+
     async def notify_admins(
         self,
         *,
@@ -51,42 +80,12 @@ class AiogramNotificationService(NotificationService):
         reply_markup: InlineKeyboardMarkup | None = None,
     ) -> None:
         for admin_id in self.admin_ids:
-            try:
-                await self._send(
-                    chat_id=admin_id,
-                    text=text,
-                    photo_id=photo_id,
-                    reply_markup=reply_markup,
-                )
-            except TelegramForbiddenError:
-                logger.warning(
-                    "[NotificationService] admin_id=%s blocked the bot", admin_id
-                )
-            except TelegramRetryAfter as e:
-                logger.warning(f"Flood wait {e.retry_after}s")
-                await asyncio.sleep(e.retry_after)
-                try:
-                    await self._send(
-                        chat_id=admin_id,
-                        text=text,
-                        photo_id=photo_id,
-                        reply_markup=reply_markup,
-                    )
-                except Exception:
-                    logger.exception(
-                        "[NotificationService] retry failed for admin_id=%s", admin_id
-                    )
-            except TelegramBadRequest as e:
-                logger.warning(
-                    "[NotificationService] failed to notify admin_id=%s: %s",
-                    admin_id,
-                    e,
-                )
-            except Exception:
-                logger.exception(
-                    "[NotificationService] unexpected error notifying admin_id=%s",
-                    admin_id,
-                )
+            await self._notify(
+                chat_id=admin_id,
+                text=text,
+                photo_id=photo_id,
+                reply_markup=reply_markup,
+            )
 
     async def notify_users(
         self,
@@ -98,42 +97,9 @@ class AiogramNotificationService(NotificationService):
         throttle_seconds: float = 0.05,
     ) -> None:
         for user_id in user_ids:
-            try:
-                await self._send(
-                    chat_id=user_id,
-                    text=text,
-                    photo_id=photo_id,
-                    reply_markup=reply_markup,
-                )
-            except TelegramForbiddenError:
-                logger.info("[NotificationService] user_id=%s blocked the bot", user_id)
-            except TelegramRetryAfter as e:
-                logger.warning(f"Flood wait {e.retry_after}s")
-                await asyncio.sleep(e.retry_after)
-                try:
-                    # повтор — тем же сообщением: раньше фото терялось, и
-                    # подписчик получал объявление без картинки
-                    await self._send(
-                        chat_id=user_id,
-                        text=text,
-                        photo_id=photo_id,
-                        reply_markup=reply_markup,
-                    )
-                except Exception:
-                    logger.exception(
-                        "[NotificationService] retry failed for user_id=%s", user_id
-                    )
-            except TelegramBadRequest as e:
-                logger.warning(
-                    "[NotificationService] failed to notify user_id=%s: %s",
-                    user_id,
-                    e,
-                )
-            except Exception:
-                logger.exception(
-                    "[NotificationService] unexpected error notifying user_id=%s",
-                    user_id,
-                )
+            await self._notify(
+                chat_id=user_id, text=text, photo_id=photo_id, reply_markup=reply_markup
+            )
             await asyncio.sleep(throttle_seconds)
 
     async def notify_user(
@@ -143,27 +109,7 @@ class AiogramNotificationService(NotificationService):
         text: str,
         reply_markup: InlineKeyboardMarkup | None = None,
     ) -> None:
-        try:
-            await self._send(chat_id=tg_id, text=text, reply_markup=reply_markup)
-        except TelegramForbiddenError:
-            logger.info("[NotificationService] tg_id=%s blocked the bot", tg_id)
-        except TelegramRetryAfter as e:
-            logger.warning(f"Flood wait {e.retry_after}s")
-            await asyncio.sleep(e.retry_after)
-            try:
-                await self._send(chat_id=tg_id, text=text, reply_markup=reply_markup)
-            except Exception:
-                logger.exception(
-                    "[NotificationService] retry failed for tg_id=%s", tg_id
-                )
-        except TelegramBadRequest as e:
-            logger.warning(
-                "[NotificationService] failed to notify tg_id=%s: %s", tg_id, e
-            )
-        except Exception:
-            logger.exception(
-                "[NotificationService] unexpected error notifying tg_id=%s", tg_id
-            )
+        await self._notify(chat_id=tg_id, text=text, reply_markup=reply_markup)
 
     async def broadcast_copy(
         self,
@@ -177,32 +123,30 @@ class AiogramNotificationService(NotificationService):
 
         for chat_id in chat_ids:
             try:
-                await self.bot.copy_message(
-                    chat_id=chat_id,
-                    from_chat_id=from_chat_id,
-                    message_id=message_id,
-                )
-                success += 1
-                await asyncio.sleep(throttle_seconds)
-            except TelegramRetryAfter as e:
-                logger.warning(f"Flood wait {e.retry_after}s")
-                await asyncio.sleep(e.retry_after)
-                try:
-                    await self.bot.copy_message(
+                await retry_telegram(
+                    lambda: self.bot.copy_message(
                         chat_id=chat_id,
                         from_chat_id=from_chat_id,
                         message_id=message_id,
                     )
-                    success += 1
-                except TelegramForbiddenError:
-                    blocked += 1
-                except Exception:
-                    failed += 1
+                )
             except TelegramForbiddenError:
                 blocked += 1
-            except Exception as e:
-                logger.error(f"broadcast_copy to {chat_id} failed: {e}")
+            except TelegramAPIError as exc:
+                logger.warning(
+                    "[Broadcast] copy failed source=%s message_id=%s destination=%s: %s",
+                    from_chat_id,
+                    message_id,
+                    chat_id,
+                    exc,
+                )
                 failed += 1
+            except Exception:
+                logger.exception("[Broadcast] unexpected error chat_id=%s", chat_id)
+                failed += 1
+            else:
+                success += 1
+            await asyncio.sleep(throttle_seconds)
 
         return {
             "success": success,

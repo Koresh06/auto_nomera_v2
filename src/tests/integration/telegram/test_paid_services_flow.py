@@ -3,6 +3,7 @@
 Пользователь проходит создание объявления через бота; «воркер» — это вызов
 того же use case, который исполняет taskiq-задача publish_publication."""
 
+import asyncio
 from datetime import timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
@@ -209,8 +210,12 @@ async def test_autopublish_creates_daily_series_when_parent_is_published(
     [parent] = await _pubs(session)
     assert len(await _pubs(session)) == 1, "серия создаётся при выходе родителя"
 
-    await _run_publish_worker(world, parent.id)
+    await asyncio.gather(
+        _run_publish_worker(world, parent.id),
+        _run_publish_worker(world, parent.id),
+    )
 
+    assert len(_channel(world)) == 1
     pubs = await _pubs(session)
     parent, children = pubs[0], pubs[1:]
     assert parent.status == PublicationStatus.PUBLISHED

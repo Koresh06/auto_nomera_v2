@@ -158,3 +158,23 @@ async def test_broadcast_copy_counts_outcomes(no_sleep):
 
     assert result == {"success": 2, "blocked": 2, "failed": 2, "fail": 4}
     assert [c for _, c, _ in bot.sent] == [1, 4]
+
+
+async def test_network_retry_only_when_connection_was_not_established(no_sleep):
+    from aiogram.exceptions import TelegramNetworkError
+    from aiohttp import ClientConnectorError
+    from aiohttp.client_reqrep import ConnectionKey
+
+    reset = TelegramNetworkError(M, "Connection reset by peer")
+    reset.__cause__ = ClientConnectorError(
+        ConnectionKey("api.telegram.org", 443, True, True, None, None, None),
+        ConnectionResetError(104, "Connection reset by peer"),
+    )
+    timeout = TelegramNetworkError(M, "Request timeout error")
+    bot = FakeBot({1: [reset, None], 2: [timeout, None]})
+    service = AiogramNotificationService(bot=bot, admin_ids=[1, 2])
+
+    await service.notify_admins(text="test")
+
+    assert [chat_id for _, chat_id, _ in bot.sent] == [1]
+    assert no_sleep == [1]

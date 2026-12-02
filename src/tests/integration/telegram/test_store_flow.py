@@ -1,5 +1,7 @@
 """Магазин: создание, добавление/редактирование номеров, публикация."""
 
+import asyncio
+
 from sqlalchemy import select
 
 from src.application.use_cases.publication.publish_publication import (
@@ -138,7 +140,14 @@ async def test_publish_store_end_to_end(world, session):
     assert pub.status == PublicationStatus.SCHEDULED
     assert pub.scheduler_job_id
 
-    await world.mediator_call(PublishPublicationRequest(publication_id=pub.id))
+    request = PublishPublicationRequest(publication_id=pub.id)
+    await asyncio.gather(
+        world.mediator_call(request),
+        world.mediator_call(request),
+    )
+
+    [published] = await _pubs(session)
+    assert published.status == PublicationStatus.PUBLISHED
 
     [post] = world.tg.visible(CHANNEL_ID)
     assert "Номера-Плюс" in post.text

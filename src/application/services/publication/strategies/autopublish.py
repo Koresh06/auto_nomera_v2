@@ -117,6 +117,7 @@ class AutopublishStrategy:
             await context.scheduler.schedule_publication(
                 publication_id=created.id,
                 run_at_utc=publish_at_utc,
+                commit=False,  # Keep the parent publication locked until the series is saved.
             )
 
             created = await context.publication_repo.get_by_id(created.id)

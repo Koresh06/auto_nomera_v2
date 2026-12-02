@@ -1,11 +1,14 @@
 from aiogram import Bot
 from aiogram.types import InputMediaPhoto
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import ClientDecodeError, TelegramAPIError, TelegramBadRequest
 
 from src.application.ports.telegram.telegram_publisher import (
     TelegramPublisher,
+    PublicationDeliveryError,
     PublishResult,
 )
+
+from src.infrastructure.telegram.retry import retry_telegram
 
 
 class AiogramTelegramPublisher(TelegramPublisher):
@@ -19,11 +22,20 @@ class AiogramTelegramPublisher(TelegramPublisher):
         image_file_id: str,
         caption: str,
     ) -> PublishResult:
-        msg = await self.bot.send_photo(
-            chat_id=channel_id,
-            photo=image_file_id,
-            caption=caption,
-        )
+        try:
+            msg = await retry_telegram(
+                lambda: self.bot.send_photo(
+                    chat_id=channel_id,
+                    photo=image_file_id,
+                    caption=caption,
+                )
+            )
+        except ClientDecodeError as exc:
+            raise PublicationDeliveryError(
+                "Некорректный ответ Telegram, доставка неизвестна"
+            ) from exc
+        except TelegramAPIError as exc:
+            raise PublicationDeliveryError(str(exc)) from exc
         return PublishResult(channel_id=channel_id, message_id=msg.message_id)
 
     async def publish_text(
@@ -32,11 +44,20 @@ class AiogramTelegramPublisher(TelegramPublisher):
         channel_id: int,
         text: str,
     ) -> PublishResult:
-        msg = await self.bot.send_message(
-            chat_id=channel_id,
-            text=text,
-            disable_web_page_preview=True,
-        )
+        try:
+            msg = await retry_telegram(
+                lambda: self.bot.send_message(
+                    chat_id=channel_id,
+                    text=text,
+                    disable_web_page_preview=True,
+                )
+            )
+        except ClientDecodeError as exc:
+            raise PublicationDeliveryError(
+                "Некорректный ответ Telegram, доставка неизвестна"
+            ) from exc
+        except TelegramAPIError as exc:
+            raise PublicationDeliveryError(str(exc)) from exc
         return PublishResult(
             channel_id=channel_id,
             message_id=msg.message_id,
@@ -67,9 +88,12 @@ class AiogramTelegramPublisher(TelegramPublisher):
         message_id: int,
     ) -> None:
         try:
-            await self.bot.pin_chat_message(
-                chat_id=channel_id,
-                message_id=message_id,
+            await retry_telegram(
+                lambda: self.bot.pin_chat_message(
+                    chat_id=channel_id,
+                    message_id=message_id,
+                ),
+                idempotent=True,
             )
         except TelegramBadRequest as e:
             if "message to pin not found" in str(e):
@@ -83,9 +107,12 @@ class AiogramTelegramPublisher(TelegramPublisher):
         message_id: int,
     ) -> None:
         try:
-            await self.bot.unpin_chat_message(
-                chat_id=channel_id,
-                message_id=message_id,
+            await retry_telegram(
+                lambda: self.bot.unpin_chat_message(
+                    chat_id=channel_id,
+                    message_id=message_id,
+                ),
+                idempotent=True,
             )
         except TelegramBadRequest as e:
             if "message to unpin not found" in str(e):
