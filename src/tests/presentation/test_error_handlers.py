@@ -12,6 +12,7 @@ from aiogram.exceptions import (
 )
 from aiogram.methods import SendMessage
 
+from src.core.observability.sentry import _before_send
 from src.presentation.telegram.features import error_handlers
 from src.presentation.telegram.features.error_handlers import handle_error
 
@@ -63,7 +64,7 @@ async def test_transient_telegram_errors_skip_sentry(exc, sentry, caplog):
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
-async def test_failed_reply_is_warning_without_traceback(sentry, caplog):
+async def test_expired_callback_keeps_only_original_error(sentry, caplog):
     too_old = TelegramBadRequest(METHOD, "query is too old")
     event, _ = _callback_event(ValueError("boom"), answer_exc=too_old)
 
@@ -73,4 +74,26 @@ async def test_failed_reply_is_warning_without_traceback(sentry, caplog):
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 1 and "[UnhandledError]" in errors[0].getMessage()
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-    assert len(warnings) == 1 and warnings[0].exc_info is None
+    assert not warnings
+
+
+@pytest.mark.parametrize(
+    ("exception_name", "suppressed"),
+    [
+        ("TelegramNetworkError", True),
+        ("TelegramServerError", True),
+        ("TelegramUnauthorizedError", False),
+    ],
+)
+def test_sentry_filters_only_retryable_polling_errors(exception_name, suppressed):
+    record = logging.LogRecord(
+        name="aiogram.dispatcher",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=1,
+        msg="Failed to fetch updates - %s: %s",
+        args=(exception_name, "Bot API request failed"),
+        exc_info=None,
+    )
+    event = {"logger": record.name}
+    assert (_before_send(event, {"log_record": record}) is None) == suppressed

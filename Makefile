@@ -61,7 +61,7 @@ logs-webhook: ## Логи веб-сервиса (вебхуки ЮKassa)
 
 .PHONY: logs-errors
 logs-errors: ## Только ошибки за последний час, по всем сервисам
-	$(COMPOSE) logs | grep -iE "error|exception|traceback"
+	$(COMPOSE) logs --since 1h | awk 'tolower($$0) ~ /error|exception|traceback|statement:/ && $$0 !~ /" 404 Not Found$$/'
 
 # ==================== БАЗА ДАННЫХ ====================
 

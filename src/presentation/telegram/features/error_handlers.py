@@ -4,6 +4,7 @@ import sentry_sdk
 from aiogram import Router
 from aiogram.exceptions import (
     TelegramAPIError,
+    TelegramBadRequest,
     TelegramForbiddenError,
     TelegramNetworkError,
     TelegramRetryAfter,
@@ -46,6 +47,11 @@ async def _reply_error(update: Update, tag: str) -> None:
             await update.callback_query.answer(ERROR_TEXT, show_alert=True)
         elif update.message:
             await update.message.answer(ERROR_TEXT)
+    except TelegramBadRequest as e:
+        if update.callback_query and "query is too old" in e.message.lower():
+            logger.debug("[%s] срок ответа на callback истёк", tag)
+            return
+        logger.warning("[%s] не удалось ответить пользователю: %s", tag, e)
     except TelegramAPIError as e:
         # «query is too old», бот заблокирован, Telegram недоступен — ответить
         # пользователю уже нельзя, и это не повод для второго traceback'а
