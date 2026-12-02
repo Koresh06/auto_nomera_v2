@@ -57,6 +57,18 @@ async def test_edit_city_phone_and_plate_of_scheduled_ad(world, session):
     assert "В777ОР199" in u.last.text
 
 
+async def test_edit_plate_warns_about_nonexistent_region(world, session):
+    u = await _create_ad_until_services(world, session)
+    await u.click("Пропустить")
+    await _open_my_ad(u)
+
+    await u.click("Изменить номер")
+    await u.send("А123ВС778")
+
+    assert "Подтвердите изменение" in u.last.text
+    assert "778" in u.last.text and "не существует" in u.last.text
+
+
 async def test_edit_price_uses_same_rules_as_creation(world, session):
     """При создании «150» означает 150 000 ₽ (validate_price умножает
     1..999 на 1000). Редактирование обязано трактовать ввод так же."""

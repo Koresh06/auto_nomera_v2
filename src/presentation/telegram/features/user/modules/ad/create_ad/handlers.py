@@ -22,7 +22,11 @@ from src.application.use_cases.ad.cancel_ad_draft_reminder import (
 )
 from src.application.use_cases.user.get_by_tg_id import GetTgIdRequest
 from src.domain.enums.ad import AdStatus, AdType
-from src.domain.services.ad.plate_validator import validate_plate
+from src.domain.services.ad.plate_validator import validate_and_split
+from src.domain.services.region.plate_region import plate_region_warning
+from src.domain.services.region.sorting import extract_region_codes
+from src.application.dtos.region import RegionDTO
+from src.application.use_cases.region.get_by_id import IdRegionRequest
 from src.domain.value_objects.contacts import Contacts
 from src.domain.value_objects.price import Price
 from src.domain.value_objects.slot_key import SlotKey
@@ -73,30 +77,66 @@ async def on_plate_success(
     allow_mask = ad_type == AdType.BUY
 
     try:
-        validated = validate_plate(value, allow_mask=allow_mask)
+        validated = validate_and_split(value, allow_mask=allow_mask)
     except ValueError as e:
         await message.answer(str(e))
         return
 
-    dialog_manager.dialog_data["plate"] = validated
-    dialog_manager.dialog_data["is_reuse_ad"] = False
-
     user: UserDTO = await mediator.handle(
         GetTgIdRequest(tg_id=dialog_manager.event.from_user.id)
     )
+
+    # Регион номера не похож на регион канала (например, 778 вместо 78) —
+    # переспрашиваем, а не сохраняем молча.
+    region: RegionDTO = await mediator.handle(IdRegionRequest(user.region_id))
+    warning = plate_region_warning(validated.region, extract_region_codes(region))
+    if warning:
+        dialog_manager.dialog_data["pending_plate"] = validated.normalized
+        dialog_manager.dialog_data["plate_region_warning"] = warning
+        await dialog_manager.switch_to(CreateAdSG.plate_region_confirm)
+        return
+
+    await _accept_plate(dialog_manager, mediator, user, validated.normalized)
+
+
+@inject
+async def on_plate_region_confirmed(
+    callback: CallbackQuery,
+    widget: Button,
+    dialog_manager: DialogManager,
+    mediator: FromDishka[Mediator],
+) -> None:
+    plate: str | None = dialog_manager.dialog_data.pop("pending_plate", None)
+    dialog_manager.dialog_data.pop("plate_region_warning", None)
+    if not plate:  # повторное нажатие на уже обработанную кнопку
+        await dialog_manager.switch_to(CreateAdSG.plate)
+        return
+    user: UserDTO = await mediator.handle(GetTgIdRequest(tg_id=callback.from_user.id))
+    await _accept_plate(dialog_manager, mediator, user, plate)
+
+
+async def _accept_plate(
+    dialog_manager: DialogManager,
+    mediator: Mediator,
+    user: UserDTO,
+    plate: str,
+) -> None:
+    ad_type = dialog_manager.dialog_data["ad_type"]
+    dialog_manager.dialog_data["plate"] = plate
+    dialog_manager.dialog_data["is_reuse_ad"] = False
 
     if ad_type != AdType.URGENT_BUYOUT:
         existing_ad: AdDTO | None = await mediator.handle(
             FindAdByPlateRequest(
                 user_id=user.id,
                 region_id=user.region_id,
-                plate_number=validated,
+                plate_number=plate,
             )
         )
         if existing_ad:
             dialog_manager.dialog_data["existing_ad_id"] = existing_ad.id
             dialog_manager.dialog_data["is_reuse_ad"] = True
-            await dialog_manager.next()
+            await dialog_manager.switch_to(CreateAdSG.duplicate_preview)
             return
 
     await dialog_manager.switch_to(CreateAdSG.image)

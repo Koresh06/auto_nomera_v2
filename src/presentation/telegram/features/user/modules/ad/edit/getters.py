@@ -114,4 +114,5 @@ async def getter_confirm_edit(dialog_manager: DialogManager, **kwargs) -> dict:
     return {
         "field_label": labels.get(field, field),
         "new_value": value,
+        "warning": data.get("pending_warning"),
     }

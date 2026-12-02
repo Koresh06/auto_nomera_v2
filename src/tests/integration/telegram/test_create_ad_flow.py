@@ -379,3 +379,47 @@ async def test_confirm_rerender_uploads_plate_image_once(world, session):
         if isinstance(c.photo, BufferedInputFile)
     ]
     assert len(uploads) == 1
+
+
+async def _setup_spb(session, tg_id=700):
+    region = await make_region(session, title="|78|Питер")
+    await make_user(session, region.id, tg_id=tg_id, username="seller")
+    await session.commit()
+
+
+async def test_plate_with_wrong_region_asks_confirmation_then_fix(world, session):
+    """778 вместо 78 в питерском канале: бот переспрашивает, а не сохраняет."""
+    await _setup_spb(session)
+    u = world.user(700, username="seller")
+    await u.send("/start")
+    await u.click("ПРОДАТЬ")
+
+    await u.send("А123ВС778")
+    assert "778" in u.last.text and "не существует" in u.last.text
+    assert "Пришлите фото" not in u.last.text
+
+    await u.click("Исправить номер")
+    await u.send("А123ВС78")
+    assert "Пришлите фото" in u.last.text
+
+
+async def test_plate_with_wrong_region_can_be_confirmed(world, session):
+    await _setup_spb(session)
+    u = world.user(700, username="seller")
+    await u.send("/start")
+    await u.click("ПРОДАТЬ")
+
+    await u.send("А123ВС77")
+    assert "не относится к региону канала" in u.last.text
+    await u.click("Да, номер верный")
+    assert "Пришлите фото" in u.last.text
+
+
+async def test_plate_with_matching_region_has_no_confirmation(world, session):
+    await _setup_spb(session)
+    u = world.user(700, username="seller")
+    await u.send("/start")
+    await u.click("ПРОДАТЬ")
+
+    await u.send("А123ВС198")
+    assert "Пришлите фото" in u.last.text

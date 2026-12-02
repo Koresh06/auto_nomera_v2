@@ -7,7 +7,9 @@ from aiogram_dialog.api.entities import MediaAttachment
 from dishka.integrations.aiogram_dialog import FromDishka, inject
 
 from src.domain.enums.ad import AdType
-from src.domain.services.ad.plate_validator import validate_plate
+from src.domain.services.ad.plate_validator import split_plate_number, validate_plate
+from src.domain.services.region.plate_region import plate_region_warning
+from src.domain.services.region.sorting import extract_region_codes
 from src.domain.value_objects.contacts import Contacts
 from src.domain.value_objects.price import Price
 from src.application.dtos.ad import AdDTO
@@ -194,10 +196,14 @@ async def on_field_input(
         await message.answer("⚠️ Вы ввели то же самое значение. Измените данные.")
         return
 
+    warning: str | None = None
     try:
         if field == "plate":
             value = validate_plate(value, allow_mask=False)
             region: RegionDTO = await mediator.handle(IdRegionRequest(user.region_id))
+            warning = plate_region_warning(
+                split_plate_number(value)[1], extract_region_codes(region)
+            )
             new_media: MediaAttachment = await mediator.handle(
                 EnsureAdImageRefRequest(
                     plate=value,
@@ -231,6 +237,7 @@ async def on_field_input(
     )
 
     data["pending_value"] = value
+    data["pending_warning"] = warning
     data["pending_plate"] = plate
     data["pending_city"] = city
     data["pending_price"] = price.value if price else None

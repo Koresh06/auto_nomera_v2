@@ -50,6 +50,7 @@ from .handlers import (
     on_negotiable_price,
     on_phone_input_success,
     on_phone_received_contact,
+    on_plate_region_confirmed,
     on_plate_success,
     on_price_input_success,
     on_reuse_old_click,
@@ -382,6 +383,26 @@ create_ad_dialog = Dialog(
             mode=StartMode.RESET_STACK,
         ),
         state=CreateAdSG.urgent_done,
+    ),
+    Window(
+        Format("{dialog_data[plate_region_warning]}"),
+        Format(
+            "\n🚘 Вы ввели номер: <b>{dialog_data[pending_plate]}</b>\n\n"
+            "Проверьте регион. Если всё верно — подтвердите."
+        ),
+        Button(
+            Const("✅ Да, номер верный"),
+            id="plate_region_ok",
+            on_click=on_plate_region_confirmed,
+            style=Style(style=ButtonStyle.SUCCESS),
+        ),
+        SwitchTo(
+            Const("✏️ Исправить номер"),
+            id="plate_region_fix",
+            state=CreateAdSG.plate,
+            style=Style(style=ButtonStyle.PRIMARY),
+        ),
+        state=CreateAdSG.plate_region_confirm,
     ),
     on_start=on_start_dialog,
 )

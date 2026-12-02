@@ -129,6 +129,7 @@ edit_ad_dialog = Dialog(
         getter=getter_edit_field,
     ),
     Window(
+        Format("{warning}\nПроверьте номер перед применением.\n", when="warning"),
         Format(
             "⚠️ <b>Подтвердите изменение</b>\n\n"
             "{field_label}: <b>{new_value}</b>\n\n"
