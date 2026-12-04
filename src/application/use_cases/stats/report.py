@@ -136,10 +136,10 @@ class BuildStatsReportUseCase(UseCase[BuildStatsReportRequest, ReportFile]):
         )
         started = await self.report_repo.ledger_started_at()
         ledger_note = (
-            f"Покупки с баланса учтены с {started.astimezone(MSK):%d.%m.%Y %H:%M} МСК: "
-            "более ранние списания в базе не сохранялись"
+            f"Первая запись журнала датирована {started.astimezone(MSK):%d.%m.%Y %H:%M} МСК. "
+            "Покрытие более ранних операций неизвестно."
             if started
-            else "Покупок с баланса пока не было: журнал ведётся с этой версии бота"
+            else "Журнал пока пуст. Покрытие более ранних операций неизвестно."
         )
         return [
             ("Период", command.period_label),

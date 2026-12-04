@@ -177,8 +177,21 @@ SECTIONS: dict[ReportSection, SectionDef] = {
             _USERNAME,
             ReportColumn("kind", "Операция", transform=_label(KIND_LABELS)),
             ReportColumn("amount", "Сумма", ColumnKind.MONEY),
+            ReportColumn(
+                "balance_before", "До операции", ColumnKind.MONEY, personal=True
+            ),
             ReportColumn("balance_after", "Остаток", ColumnKind.MONEY, personal=True),
-            ReportColumn("description", "Описание"),
+            ReportColumn("description", "Описание", personal=True),
+            ReportColumn(
+                "admin_id", "ID администратора", ColumnKind.INT, personal=True
+            ),
+            ReportColumn(
+                "admin_tg_id",
+                "Telegram ID администратора",
+                ColumnKind.INT,
+                personal=True,
+            ),
+            ReportColumn("request_id", "ID запроса"),
             ReportColumn("payment_id", "ID платежа", ColumnKind.INT),
             ReportColumn("publication_id", "ID публикации", ColumnKind.INT),
         ),

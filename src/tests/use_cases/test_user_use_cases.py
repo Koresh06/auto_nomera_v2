@@ -3,6 +3,7 @@ Coverage for src/application/use_cases/user/* — previously entirely untested.
 """
 
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 
@@ -118,6 +119,9 @@ class FakeTransactionManager:
     async def commit(self) -> None:
         self.commits += 1
 
+    async def rollback(self) -> None:
+        pass
+
 
 def make_user(**overrides) -> User:
     defaults = dict(
@@ -148,64 +152,86 @@ def make_region(status: RegionStatus = RegionStatus.ACTIVE) -> Region:
 # ---------- AdminAdjustBalanceUseCase ----------
 
 
+def _adjustment(user_id, amount, expected_balance=Decimal("100")):
+    return AdminAdjustBalanceCommand(
+        user_id=user_id,
+        amount=amount,
+        expected_balance=expected_balance,
+        admin_tg_id=9999,
+        reason="Корректировка по заявке",
+        request_id=uuid4(),
+    )
+
+
 async def test_admin_adjust_balance_positive_tops_up():
     user = make_user(balance=Decimal("100"))
     tx = FakeTransactionManager()
     use_case = AdminAdjustBalanceUseCase(
-        ledger=RecordingLedger(), user_repo=FakeUserRepo([user]), transaction_manager=tx
+        admin_tg_ids=[9999],
+        ledger=RecordingLedger(),
+        user_repo=FakeUserRepo([user, make_user(id=2, tg_id=9999)]),
+        transaction_manager=tx,
     )
 
-    dto = await use_case(AdminAdjustBalanceCommand(user_id=1, amount=Decimal("50")))
+    dto = await use_case(_adjustment(user_id=1, amount=Decimal("50")))
 
-    assert dto.balance == Decimal("150")
+    assert dto.balance_after == Decimal("150")
     assert tx.commits == 1
 
 
 async def test_admin_adjust_balance_negative_charges():
     user = make_user(balance=Decimal("100"))
     use_case = AdminAdjustBalanceUseCase(
+        admin_tg_ids=[9999],
         ledger=RecordingLedger(),
-        user_repo=FakeUserRepo([user]),
+        user_repo=FakeUserRepo([user, make_user(id=2, tg_id=9999)]),
         transaction_manager=FakeTransactionManager(),
     )
 
-    dto = await use_case(AdminAdjustBalanceCommand(user_id=1, amount=Decimal("-30")))
+    dto = await use_case(_adjustment(user_id=1, amount=Decimal("-30")))
 
-    assert dto.balance == Decimal("70")
+    assert dto.balance_after == Decimal("70")
 
 
 async def test_admin_adjust_balance_zero_raises():
     use_case = AdminAdjustBalanceUseCase(
+        admin_tg_ids=[9999],
         ledger=RecordingLedger(),
-        user_repo=FakeUserRepo([make_user()]),
+        user_repo=FakeUserRepo([make_user(), make_user(id=2, tg_id=9999)]),
         transaction_manager=FakeTransactionManager(),
     )
 
     with pytest.raises(ValueError):
-        await use_case(AdminAdjustBalanceCommand(user_id=1, amount=Decimal("0")))
+        await use_case(_adjustment(user_id=1, amount=Decimal("0")))
 
 
 async def test_admin_adjust_balance_negative_exceeding_balance_raises():
     user = make_user(balance=Decimal("10"))
     use_case = AdminAdjustBalanceUseCase(
+        admin_tg_ids=[9999],
         ledger=RecordingLedger(),
-        user_repo=FakeUserRepo([user]),
+        user_repo=FakeUserRepo([user, make_user(id=2, tg_id=9999)]),
         transaction_manager=FakeTransactionManager(),
     )
 
     with pytest.raises(InsufficientBalance):
-        await use_case(AdminAdjustBalanceCommand(user_id=1, amount=Decimal("-50")))
+        await use_case(
+            _adjustment(
+                user_id=1, amount=Decimal("-50"), expected_balance=Decimal("10")
+            )
+        )
 
 
 async def test_admin_adjust_balance_unknown_user_raises():
     use_case = AdminAdjustBalanceUseCase(
+        admin_tg_ids=[9999],
         ledger=RecordingLedger(),
-        user_repo=FakeUserRepo([]),
+        user_repo=FakeUserRepo([make_user(id=2, tg_id=9999)]),
         transaction_manager=FakeTransactionManager(),
     )
 
     with pytest.raises(UserNotFoundException):
-        await use_case(AdminAdjustBalanceCommand(user_id=999, amount=Decimal("10")))
+        await use_case(_adjustment(user_id=999, amount=Decimal("10")))
 
 
 # ---------- GetAdminsUseCase ----------
@@ -390,3 +416,35 @@ async def test_update_user_unknown_user_raises():
 
     with pytest.raises(UserNotFoundException):
         await use_case(UpdateUserRequest(tg_id=1001, data=UpdateUserDTO()))
+
+
+async def test_admin_adjust_balance_rejects_unprivileged_actor():
+    ledger = RecordingLedger()
+    user = make_user()
+    transaction = FakeTransactionManager()
+    use_case = AdminAdjustBalanceUseCase(
+        ledger=ledger,
+        user_repo=FakeUserRepo([user]),
+        transaction_manager=transaction,
+        admin_tg_ids=[1001],
+    )
+
+    with pytest.raises(PermissionError):
+        await use_case(_adjustment(user_id=user.id, amount=Decimal("1")))
+
+    assert user.balance == Decimal("100")
+    assert ledger.records == []
+    assert transaction.commits == 0
+
+
+@pytest.mark.parametrize("amount", ["NaN", "Infinity", "0.001", "1e999999"])
+async def test_admin_adjust_balance_rejects_invalid_decimal_amount(amount):
+    use_case = AdminAdjustBalanceUseCase(
+        ledger=RecordingLedger(),
+        user_repo=FakeUserRepo([make_user()]),
+        transaction_manager=FakeTransactionManager(),
+        admin_tg_ids=[9999],
+    )
+
+    with pytest.raises(ValueError):
+        await use_case(_adjustment(user_id=1, amount=Decimal(amount)))

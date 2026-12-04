@@ -70,12 +70,11 @@ class ConfirmPaidSlotAndSchedulePublicationUseCase(
         await self.scheduler.schedule_publication(
             publication_id=publication.id,
             run_at_utc=publication.publish_at_utc,
+            commit=False,
         )
 
-        # schedule_publication commits its own transaction and sets scheduler_job_id
-        # via a separate entity instance. Reload so the entity below carries the
-        # freshly-written scheduler_job_id; otherwise the subsequent save() inside
-        # _schedule_pre_publication_notification overwrites scheduler_job_id to None.
+        # Reload the scheduler_job_id written by the scheduler before saving
+        # the notification flag. Both writes share the payment transaction.
         publication = await self.publication_repo.get_by_id(publication.id)
 
         await self._schedule_pre_publication_notification(

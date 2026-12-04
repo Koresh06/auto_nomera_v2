@@ -56,6 +56,34 @@ def _in_regions(column: Any, flt: ReportFilter) -> list[ColumnElement[bool]]:
     return [column.in_(flt.region_ids)] if flt.region_ids else []
 
 
+def _in_users(column: Any, flt: ReportFilter) -> list[ColumnElement[bool]]:
+    return [column.in_(flt.user_ids)] if flt.user_ids else []
+
+
+def _ledger_filters(flt: ReportFilter) -> list[ColumnElement[bool]]:
+    tx = BalanceTransactionModel
+    conditions = [
+        *_in_period(tx.created_at, flt),
+        *_in_regions(tx.region_id, flt),
+        *_in_users(tx.user_id, flt),
+    ]
+    if flt.balance_kinds:
+        conditions.append(tx.kind.in_(flt.balance_kinds))
+    return conditions
+
+
+def _payment_filters(flt: ReportFilter) -> list[ColumnElement[bool]]:
+    conditions = [
+        PaymentModel.status == PaymentStatus.PAID,
+        *_in_period(_paid_time(), flt),
+        *_in_regions(_payment_region(), flt),
+        *_in_users(PaymentModel.user_id, flt),
+    ]
+    if flt.payment_purposes:
+        conditions.append(PaymentModel.purpose.in_(flt.payment_purposes))
+    return conditions
+
+
 def _paid_time() -> ColumnElement:
     return func.coalesce(PaymentModel.paid_at, PaymentModel.created_at)
 
@@ -133,7 +161,9 @@ class SQLAlchemyStatsReportRepo:
                 func.count().filter(UserModel.is_blocked.is_(True)).label("blocked"),
                 func.coalesce(func.sum(UserModel.balance), 0).label("balance"),
             )
-            .where(*_in_regions(UserModel.region_id, flt))
+            .where(
+                *_in_regions(UserModel.region_id, flt), *_in_users(UserModel.id, flt)
+            )
             .group_by(UserModel.region_id)
         )
         for r in await self._session.execute(q):
@@ -214,11 +244,7 @@ class SQLAlchemyStatsReportRepo:
                     PaymentModel.amount,
                 )
             )
-            .where(
-                PaymentModel.status == PaymentStatus.PAID,
-                *_in_period(_paid_time(), flt),
-                *_in_regions(region, flt),
-            )
+            .where(*_payment_filters(flt))
             .subquery()
         )
         q = select(
@@ -251,10 +277,7 @@ class SQLAlchemyStatsReportRepo:
                 func.count().label("cnt"),
                 func.coalesce(func.sum(tx.amount), 0).label("amt"),
             )
-            .where(
-                *_in_period(tx.created_at, flt),
-                *_in_regions(tx.region_id, flt),
-            )
+            .where(*_ledger_filters(flt))
             .group_by(tx.region_id, tx.kind)
         )
         for r in await self._session.execute(q):
@@ -325,11 +348,7 @@ class SQLAlchemyStatsReportRepo:
                 PaymentModel.external_id,
             )
         )
-        return q.where(
-            PaymentModel.status == PaymentStatus.PAID,
-            *_in_period(_paid_time(), flt),
-            *_in_regions(region, flt),
-        ).order_by(PaymentModel.id.desc())
+        return q.where(*_payment_filters(flt)).order_by(PaymentModel.id.desc())
 
     @staticmethod
     def _balance(flt: ReportFilter) -> Select:
@@ -344,15 +363,19 @@ class SQLAlchemyStatsReportRepo:
                 UserModel.username,
                 tx.kind,
                 tx.amount,
+                tx.balance_before,
                 tx.balance_after,
                 tx.description,
+                tx.admin_id,
+                tx.admin_tg_id,
+                tx.request_id,
                 tx.payment_id,
                 tx.publication_id,
             )
             .select_from(tx)
             .join(UserModel, tx.user_id == UserModel.id)
             .outerjoin(RegionModel, tx.region_id == RegionModel.id)
-            .where(*_in_period(tx.created_at, flt), *_in_regions(tx.region_id, flt))
+            .where(*_ledger_filters(flt))
             .order_by(tx.id.desc())
         )
 

@@ -1,6 +1,7 @@
 import logging
 from dataclasses import dataclass
 from decimal import Decimal
+from uuid import UUID
 
 from src.application.exceptions.user import UserNotFoundException
 from src.application.ports.balance.balance_ledger import BalanceLedger
@@ -22,6 +23,7 @@ class ConfirmPaidSlotFromBalanceRequest(UseCaseRequest):
     user_id: int
     slot: SlotKey
     amount: Decimal
+    request_id: UUID | None = None
 
 
 @dataclass(kw_only=True)
@@ -54,6 +56,12 @@ class ConfirmPaidSlotFromBalanceUseCase(
             if user is None:
                 raise UserNotFoundException(command.user_id)
 
+            if command.request_id is not None and await self.ledger.get_by_request_id(
+                command.request_id
+            ):
+                await self.transaction_manager.rollback()
+                return False
+
             # отметка «слот платный» одна на слот: если слот уже занимал
             # другой пользователь, она остаётся за ним — на оплату не влияет
             await self.converted_repo.mark_converted(
@@ -68,6 +76,7 @@ class ConfirmPaidSlotFromBalanceUseCase(
                     user,
                     amount=-command.amount,
                     kind=BalanceTransactionKind.SLOT_PURCHASE,
+                    request_id=command.request_id,
                     region_id=command.slot.region_id,
                     description=(
                         f"Слот {command.slot.local_day:%d.%m.%Y} "
@@ -79,6 +88,7 @@ class ConfirmPaidSlotFromBalanceUseCase(
             await self.transaction_manager.commit()
         except BaseException:
             # деньги не списаны — следующий тап должен попробовать снова
+            await self.transaction_manager.rollback()
             await self.charge_guard.release(command.user_id, command.slot)
             raise
 

@@ -47,3 +47,7 @@ class PaymentProviderUnavailableException(Exception):
     def __init__(self, provider: str) -> None:
         self.provider = provider
         super().__init__(f"Payment provider {provider} is unavailable")
+
+
+class PaymentReceiptMismatch(DomainException):
+    """The provider receipt does not match the stored invoice."""

@@ -5,6 +5,8 @@ import re
 from decimal import Decimal
 
 import pytest
+from aiogram.methods import AnswerPreCheckoutQuery
+from aiogram.types import PreCheckoutQuery, Update
 from sqlalchemy import select
 
 from src.application.use_cases.payment.confirm import ConfirmPaymentRequest
@@ -101,9 +103,9 @@ async def test_duplicate_successful_payment_is_credited_once(world, session):
     await u.click("TG Stars")
     [payment] = await _rows(session, PaymentModel)
 
-    await u.pay_stars(payload=payment.external_id, stars=1)
+    await u.pay_stars(payload=payment.external_id, stars=payment.meta["stars_amount"])
     await settle()
-    await u.pay_stars(payload=payment.external_id, stars=1)
+    await u.pay_stars(payload=payment.external_id, stars=payment.meta["stars_amount"])
     await settle()
 
     assert await _balance(session, 801) == Decimal("300")
@@ -195,7 +197,7 @@ async def test_paid_slot_paid_by_stars_returns_user_to_confirm(world, session):
     [payment] = await _rows(session, PaymentModel)
     assert payment.purpose == PaymentPurpose.SLOT
 
-    await u.pay_stars(payload=payment.external_id, stars=1)
+    await u.pay_stars(payload=payment.external_id, stars=payment.meta["stars_amount"])
     await settle()
 
     # после оплаты пользователь снова видит подтверждение объявления
@@ -279,7 +281,9 @@ async def test_slot_taken_by_another_user_can_be_bought(world, session):
         for p in await _rows(session, PaymentModel)
         if p.purpose == PaymentPurpose.SLOT
     ][0]
-    await card.pay_stars(payload=payment.external_id, stars=1)
+    await card.pay_stars(
+        payload=payment.external_id, stars=payment.meta["stars_amount"]
+    )
     await settle()
     assert "Проверьте данные" in card.last.text
     await card.click("Подтвердить")
@@ -289,3 +293,51 @@ async def test_slot_taken_by_another_user_can_be_bought(world, session):
     assert len(pubs) == 3
     assert {p.status for p in pubs} == {PublicationStatus.SCHEDULED}
     assert len({(p.slot_day, p.slot_time) for p in pubs}) == 1
+
+
+async def test_stars_receipt_must_match_invoice_and_owner(world, session):
+    region = await make_region(session)
+    payer = await make_user(session, region.id, tg_id=875)
+    await make_user(session, region.id, tg_id=876)
+    await session.commit()
+
+    user = world.user(payer.tg_id)
+    await _start_topup(user, "300")
+    await user.click("TG Stars")
+    [payment] = await _rows(session, PaymentModel)
+    external_id = payment.external_id
+    expected = payment.meta["stars_amount"]
+
+    other = world.user(876)
+    for number, (actor, total) in enumerate(
+        ((user, expected + 1), (other, expected), (user, expected)), start=1
+    ):
+        await world.dp.feed_update(
+            world.bot,
+            Update(
+                update_id=number + 100,
+                pre_checkout_query=PreCheckoutQuery(
+                    id=f"checkout-{number}",
+                    from_user=actor.user,
+                    currency="XTR",
+                    total_amount=total,
+                    invoice_payload=external_id,
+                ),
+            ),
+        )
+    assert [answer.ok for answer in world.tg.calls_of(AnswerPreCheckoutQuery)] == [
+        False,
+        False,
+        True,
+    ]
+
+    await user.pay_stars(payload=external_id, stars=expected + 1)
+    await other.pay_stars(payload=external_id, stars=expected)
+
+    [pending] = await _rows(session, PaymentModel)
+    assert pending.status == PaymentStatus.PENDING
+    assert await _balance(session, 875) == Decimal("0")
+
+    await user.pay_stars(payload=external_id, stars=expected)
+    await settle()
+    assert await _balance(session, 875) == Decimal("300")

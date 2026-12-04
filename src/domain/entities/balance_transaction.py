@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from decimal import Decimal
+from uuid import UUID
 
 from src.domain.entities.base import Entity
 from src.domain.entities.user import User
@@ -21,6 +22,14 @@ class BalanceTransaction(Entity):
     publication_id: int | None = None
     description: str | None = None
 
+    admin_id: int | None = None
+    admin_tg_id: int | None = None
+    request_id: UUID | None = None
+
+    @property
+    def balance_before(self) -> Decimal:
+        return self.balance_after - self.amount
+
     @classmethod
     def of(
         cls,
@@ -32,6 +41,9 @@ class BalanceTransaction(Entity):
         payment_id: int | None = None,
         publication_id: int | None = None,
         description: str | None = None,
+        admin_id: int | None = None,
+        admin_tg_id: int | None = None,
+        request_id: UUID | None = None,
     ) -> "BalanceTransaction":
         """Вызывать сразу после ``user.charge``/``user.top_up``: остаток берётся
         из пользователя. Регион покупки — регион публикации/слота, поэтому он
@@ -45,4 +57,7 @@ class BalanceTransaction(Entity):
             payment_id=payment_id,
             publication_id=publication_id,
             description=description,
+            admin_id=admin_id,
+            admin_tg_id=admin_tg_id,
+            request_id=request_id,
         )

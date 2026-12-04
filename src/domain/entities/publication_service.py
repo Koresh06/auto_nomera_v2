@@ -1,3 +1,4 @@
+from decimal import Decimal
 from dataclasses import dataclass
 
 from src.domain.entities.base import Entity
@@ -11,7 +12,7 @@ from src.domain.enums.publication_service import (
 class PublicationService(Entity):
     type: PublicationServiceType
     status: PublicationServiceStatus = PublicationServiceStatus.ACTIVE
-    price_paid: int | None = None
+    price_paid: Decimal | None = None
     params: dict | None = None
 
     def __post_init__(self) -> None:

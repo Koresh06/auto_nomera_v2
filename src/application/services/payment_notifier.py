@@ -68,7 +68,10 @@ class PaymentNotifier:
                 body = f"✨ Баланс пополнен на <b>{payment.amount} ₽</b>"
             case PaymentPurpose.PUBLICATION_SERVICE:
                 title = extra.get("title", "Услуга")
-                body = f"<b>{title}</b>\nУслуга подключена и применена к объявлению"
+                if extra.get("effect_failed"):
+                    body = f"<b>{title}</b>\nПлатёж принят. Для применения услуги нужна проверка."
+                else:
+                    body = f"<b>{title}</b>\nУслуга подключена к объявлению"
             case PaymentPurpose.PRE_PUBLICATION:
                 days = extra.get("days", 30)
                 action = "продлена" if extra.get("was_active") else "активирована"

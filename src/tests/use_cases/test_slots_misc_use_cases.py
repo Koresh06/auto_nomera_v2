@@ -89,6 +89,9 @@ class FakeTransactionManager:
     async def commit(self) -> None:
         self.commits += 1
 
+    async def rollback(self) -> None:
+        pass
+
 
 def make_region(status: RegionStatus = RegionStatus.ACTIVE) -> Region:
     return Region(

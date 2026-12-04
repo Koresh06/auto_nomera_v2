@@ -55,8 +55,8 @@ def parse_money(raw: str, *, max_amount: Decimal = MAX_MONEY_AMOUNT) -> Decimal:
 
     if not amount.is_finite():
         raise ValueError("Введите корректную сумму, например 500")
+    if amount.copy_abs() > max_amount:
+        raise ValueError(f"Сумма не может превышать {max_amount:.0f} руб.")
     if amount != amount.quantize(Decimal("0.01")):
         raise ValueError("Сумма может содержать не больше двух знаков после запятой")
-    if abs(amount) > max_amount:
-        raise ValueError(f"Сумма не может превышать {max_amount:.0f} руб.")
     return amount

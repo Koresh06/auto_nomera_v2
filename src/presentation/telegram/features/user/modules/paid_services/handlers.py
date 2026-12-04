@@ -1,3 +1,4 @@
+from uuid import NAMESPACE_URL, uuid5
 from decimal import Decimal
 from typing import Any
 
@@ -63,13 +64,20 @@ async def on_confirm_buy_service(
     )
 
     try:
-        await mediator.handle(
+        purchased: bool = await mediator.handle(
             BuyPublicationServiceRequest(
                 user_id=user_id,
                 publication_id=pub_id,
                 service_type=service_type,
+                request_id=uuid5(
+                    NAMESPACE_URL,
+                    f"telegram:service:{user_id}:{pub_id}:{service_type.value}:{dialog_manager.current_context().id}",
+                ),
             )
         )
+        if not purchased:
+            await callback.answer("Эта покупка уже обработана.")
+            return
         pub: PublicationDTO = await mediator.handle(
             GetPublicationByIdRequest(publication_id=pub_id)
         )
@@ -125,7 +133,12 @@ async def on_confirm_buy_pre_publication(
     try:
         await mediator.handle(
             BuyPrePublicationServiceRequest(
-                user_id=user_id, days=definition.duration_days or 30
+                user_id=user_id,
+                days=definition.duration_days or 30,
+                request_id=uuid5(
+                    NAMESPACE_URL,
+                    f"telegram:subscription:{user_id}:{callback.message.message_id}:{dialog_manager.current_context().id}",
+                ),
             )
         )
         action_text = "продлена" if was_active else "подключена"

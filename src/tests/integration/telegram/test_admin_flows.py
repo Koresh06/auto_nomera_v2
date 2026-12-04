@@ -120,6 +120,7 @@ async def test_admin_tops_up_and_charges_balance(world, session):
 
     await admin.click("Изменить баланс")
     await admin.send("+500")
+    await admin.send("Компенсация по заявке")
     await admin.click("Подтвердить")
     assert (await _user(session, 777)).balance == Decimal("600")
 
@@ -127,6 +128,7 @@ async def test_admin_tops_up_and_charges_balance(world, session):
     await _open_balance(admin)
     await admin.click("Изменить баланс")
     await admin.send("-1000")
+    await admin.send("Возврат ошибочного начисления")
     await admin.click("Подтвердить")
     assert "Недостаточно средств" in admin.last_alert
     assert (await _user(session, 777)).balance == Decimal("600")
@@ -554,3 +556,64 @@ async def test_service_fields_reject_out_of_range_values(world, session, button,
         await session.execute(q.execution_options(populate_existing=True))
     ).scalar_one()
     assert (pin.price, pin.duration_days) == (499, 3)
+
+
+async def test_admin_balance_cancel_keeps_balance_and_history(world, session):
+    from sqlalchemy import select
+    from src.infrastructure.database.models import BalanceTransactionModel
+
+    _, _, admin = await _admin_world(world, session, balance=Decimal("100"))
+    await _open_balance(admin)
+    await admin.click("Изменить баланс")
+    await admin.send("-20.25")
+    await admin.send("   ")
+    assert not any("Подтвердить" in b for b in admin.last.button_texts)
+    await admin.send("Проверка <причины>")
+    assert "79.75" in admin.last.text
+    assert "&lt;причины&gt;" in admin.last.text
+    await admin.click("Отменить")
+    assert (await _user(session, 777)).balance == Decimal("100")
+    assert (await session.scalars(select(BalanceTransactionModel))).all() == []
+
+
+async def test_admin_balance_history_paginates_and_displays_direct_payments(
+    world, session
+):
+    from datetime import datetime, timezone
+    from uuid import uuid4
+    from src.application.use_cases.user.admin_adjust_balance import (
+        AdminAdjustBalanceCommand,
+    )
+    from src.domain.enums.payment import PaymentPurpose
+    from ..factories import make_payment
+
+    _, target, admin = await _admin_world(world, session, balance=Decimal("100"))
+    await make_payment(
+        session,
+        target,
+        external_id="history-direct",
+        paid_at=datetime(2025, 1, 1, tzinfo=timezone.utc),
+        purpose=PaymentPurpose.PRE_PUBLICATION,
+        amount=Decimal("999"),
+    )
+    await session.commit()
+    for index in range(5):
+        await world.mediator_call(
+            AdminAdjustBalanceCommand(
+                user_id=target.id,
+                expected_balance=Decimal(100 + index),
+                amount=Decimal("1"),
+                admin_tg_id=ADMIN_TG_ID,
+                reason=f"Причина {index}",
+                request_id=uuid4(),
+            )
+        )
+    await _open_balance(admin)
+    await admin.click("История операций")
+    assert "Страница 1" in admin.last.text
+    assert "Ручное начисление" in admin.last.text and "Причина 4" in admin.last.text
+    await admin.click("Следующая")
+    assert "Страница 2" in admin.last.text
+    assert "Прямая оплата подписки" in admin.last.text
+    await admin.click("Предыдущая")
+    assert "Страница 1" in admin.last.text

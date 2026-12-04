@@ -980,11 +980,13 @@ class UseCasesProvider(Provider):
         self,
         user_repo: UserRepository,
         ledger: BalanceLedger,
+        settings: AppSettings,
         transaction_manager: TransactionManager,
     ) -> AdminAdjustBalanceUseCase:
         return AdminAdjustBalanceUseCase(
             user_repo=user_repo,
             ledger=ledger,
+            admin_tg_ids=settings.telegram.admin_ids,
             transaction_manager=transaction_manager,
         )
 

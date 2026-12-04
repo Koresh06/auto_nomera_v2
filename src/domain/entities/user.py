@@ -93,16 +93,28 @@ class User(Entity):
         self.region_id = region_id
         self.touch()
 
-    def top_up(self, amount: Decimal) -> None:
-        if amount <= 0:
-            raise ValueError("Amount must be positive")
-        self.balance += amount
+    def top_up(self, amount: Decimal | int) -> None:
+        amount = self._validate_amount(amount)
+        new_balance = self.balance + amount
+        if not new_balance.is_finite() or new_balance >= Decimal("10000000000"):
+            raise ValueError("Balance exceeds the supported range")
+        self.balance = new_balance
         self.touch()
 
-    def charge(self, amount: Decimal) -> None:
-        if amount <= 0:
-            raise ValueError("Amount must be positive")
+    def charge(self, amount: Decimal | int) -> None:
+        amount = self._validate_amount(amount)
         if self.balance < amount:
             raise InsufficientBalance
         self.balance -= amount
         self.touch()
+
+    @staticmethod
+    def _validate_amount(amount: Decimal | int) -> Decimal:
+        amount = Decimal(amount)
+        if (
+            not amount.is_finite()
+            or not 0 < amount < Decimal("10000000000")
+            or amount != amount.quantize(Decimal("0.01"))
+        ):
+            raise ValueError("Amount must be positive and fit NUMERIC(12, 2)")
+        return amount

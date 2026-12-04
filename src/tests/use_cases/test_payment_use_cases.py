@@ -58,6 +58,8 @@ class FakePaymentRepo:
     async def get_by_external_id(self, external_id: str) -> Payment | None:
         return self._by_external.get(external_id)
 
+    get_by_external_id_for_update = get_by_external_id
+
     async def save(self, payment: Payment) -> None:
         self.saved.append(payment)
 

@@ -247,7 +247,7 @@ async def test_buy_subscription_via_stars_when_balance_is_low(world, session):
     q = select(PaymentModel).execution_options(populate_existing=True)
     [payment] = (await session.execute(q)).scalars().all()
 
-    await u.pay_stars(payload=payment.external_id, stars=1)
+    await u.pay_stars(payload=payment.external_id, stars=payment.meta["stars_amount"])
     await settle()
 
     until = await _subscription_until(session, 633)

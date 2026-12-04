@@ -15,6 +15,12 @@ class BlockCheckMiddleware(BaseMiddleware):
         if user is None:
             return await handler(event, data)
 
+        if isinstance(event, Update) and (
+            event.pre_checkout_query
+            or (event.message and event.message.successful_payment)
+        ):
+            return await handler(event, data)
+
         chat = None
         if isinstance(event, Update):
             if event.message:

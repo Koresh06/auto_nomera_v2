@@ -20,6 +20,7 @@ def make_update(**chat_fields) -> Update:
     update = MagicMock(spec=Update)
     update.message = None
     update.callback_query = None
+    update.pre_checkout_query = None
     update.my_chat_member = None
     update.chat_member = None
     update.chat_join_request = None

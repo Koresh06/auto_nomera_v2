@@ -3,6 +3,7 @@
 
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from uuid import uuid4
 
 import pytest
 
@@ -40,6 +41,13 @@ def repo(session):
 
 
 async def _ledger(session, user, amount, kind, **kw):
+    if kind in (Kind.ADMIN_CREDIT, Kind.ADMIN_DEBIT):
+        kw.update(
+            admin_id=user.id,
+            admin_tg_id=user.tg_id,
+            description="Корректировка",
+            request_id=uuid4(),
+        )
     await SQLAlchemyBalanceLedger(session).record(
         BalanceTransaction.of(user, amount=Decimal(amount), kind=kind, **kw)
     )
@@ -358,3 +366,37 @@ async def test_ledger_started_at(session):
     _, _, u1, _ = await _world(session)
     await _ledger(session, u1, "1", Kind.ADMIN_CREDIT)
     assert await repo(session).ledger_started_at() is not None
+
+
+async def test_finance_filters_select_user_and_operation_kind(session):
+    r1, _, u1, u2 = await _world(session)
+    await _ledger(session, u1, "-30.50", Kind.SLOT_PURCHASE, region_id=r1.id)
+    await _ledger(session, u1, "200", Kind.ADMIN_CREDIT, region_id=r1.id)
+    await _ledger(session, u2, "-70", Kind.SLOT_PURCHASE, region_id=r1.id)
+    await make_payment(
+        session,
+        u1,
+        external_id="selected-topup",
+        amount=Decimal("100"),
+        purpose=PaymentPurpose.BALANCE_TOPUP,
+    )
+    await make_payment(
+        session,
+        u1,
+        external_id="excluded-service",
+        amount=Decimal("200"),
+        purpose=PaymentPurpose.PRE_PUBLICATION,
+    )
+    flt = ReportFilter(
+        user_ids=(u1.id,),
+        region_ids=(r1.id,),
+        balance_kinds=(Kind.SLOT_PURCHASE,),
+        payment_purposes=(PaymentPurpose.BALANCE_TOPUP,),
+    )
+    report = repo(session)
+    totals = sum_metrics((await report.get_region_metrics(flt)).values())
+    assert totals["inflow_total"] == Decimal("100")
+    assert totals["revenue_total"] == Decimal("30.50")
+    assert "balance_admin_credit" not in totals
+    [entry] = await report.fetch_rows(ReportSection.BALANCE, flt)
+    assert entry["user_id"] == u1.id and entry["kind"] == Kind.SLOT_PURCHASE

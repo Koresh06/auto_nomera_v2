@@ -1,9 +1,11 @@
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy import (
     Integer,
     Enum as SaEnum,
+    Numeric,
     ForeignKey,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -39,7 +41,7 @@ class PublicationServiceModel(BaseModel, CreatedAtMixin, UpdatedAtMixin):
     status: Mapped[PublicationServiceStatus] = mapped_column(
         SaEnum(PublicationServiceStatus)
     )
-    price_paid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    price_paid: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     params: Mapped[dict] = mapped_column(
         JSONB,
         default=dict,

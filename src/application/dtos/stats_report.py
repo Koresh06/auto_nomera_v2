@@ -5,6 +5,8 @@ from decimal import Decimal
 from enum import Enum
 from typing import Any
 
+from src.domain.enums.balance import BalanceTransactionKind
+from src.domain.enums.payment import PaymentPurpose
 from src.domain.enums.report import ReportSection
 
 Metrics = dict[str, Decimal]
@@ -36,6 +38,9 @@ class ReportFilter:
     since_utc: datetime | None = None
     until_utc: datetime | None = None  # не включая
     region_ids: tuple[int, ...] = ()  # пусто — все регионы
+    user_ids: tuple[int, ...] = ()
+    balance_kinds: tuple[BalanceTransactionKind, ...] = ()
+    payment_purposes: tuple[PaymentPurpose, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -210,6 +210,7 @@ async def test_double_tap_admin_balance_confirm_applies_once(world, session):
     await admin.send("1032")
     await admin.click("Изменить баланс")
     await admin.send("+500")
+    await admin.send("Однократная корректировка")
 
     await _two_taps(admin, "Подтвердить")
 

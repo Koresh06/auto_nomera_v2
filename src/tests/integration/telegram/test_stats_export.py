@@ -2,6 +2,7 @@
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from uuid import uuid4
 from io import BytesIO
 
 import pytest
@@ -336,7 +337,14 @@ async def test_global_stats_screen_agrees_with_the_file(world, session):
     """Экран «Общая статистика» и Excel считают деньги одинаково."""
     _, _, user, _ = await _seed(session)
     await world.mediator_call(
-        AdminAdjustBalanceCommand(user_id=user.id, amount=Decimal("50"))
+        AdminAdjustBalanceCommand(
+            user_id=user.id,
+            amount=Decimal("50"),
+            expected_balance=user.balance,
+            admin_tg_id=ADMIN_TG_ID,
+            reason="Заявка",
+            request_id=uuid4(),
+        )
     )
 
     stats = await world.mediator_call(GetGlobalStatsRequest(period=StatsPeriod.MONTH))

@@ -285,7 +285,7 @@ async def test_store_paid_slot_after_payment_can_be_confirmed(world, session):
     await u.click(PAID_SLOT)
     await u.click("TG Stars")
     [payment] = (await session.execute(select(PaymentModel))).scalars().all()
-    await u.pay_stars(payload=payment.external_id, stars=1)
+    await u.pay_stars(payload=payment.external_id, stars=payment.meta["stars_amount"])
     await settle()
 
     assert "Подтвердите публикацию" in u.last.text

@@ -31,7 +31,7 @@ class AdminDialogGuardMiddleware(BaseMiddleware):
         user = data.get("event_from_user")
         container: AsyncContainer | None = data.get("dishka_container")
         if user is None or container is None:
-            return await handler(event, data)
+            return None
 
         if self._super_admin_only:
             allowed = user.id in settings.telegram.admin_ids

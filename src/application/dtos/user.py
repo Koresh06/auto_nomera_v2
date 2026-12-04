@@ -48,7 +48,6 @@ class UpdateUserDTO:
     full_name: str | None = None
     role: UserRole | None = None
     phone: str | None = None
-    balance: Decimal | None = None
     is_blocked: bool | None = None
     is_payment_blocked: bool | None = None
     pre_publication_expires_at: datetime | None = None

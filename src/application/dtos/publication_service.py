@@ -1,3 +1,4 @@
+from decimal import Decimal
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -13,7 +14,7 @@ class PublicationServiceDTO:
     id: str
     type: PublicationServiceType
     status: PublicationServiceStatus
-    price_paid: int | None
+    price_paid: Decimal | None
     params: dict | None
     created_at: datetime
 
@@ -21,7 +22,7 @@ class PublicationServiceDTO:
     def price_paid_display(self) -> str:
         if self.price_paid is None:
             return "—"
-        return f"{self.price_paid:,.0f} руб.".replace(",", " ")
+        return f"{self.price_paid:.2f} руб.".replace(",", " ")
 
     @property
     def created_at_display(self) -> str:

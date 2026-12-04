@@ -6,10 +6,9 @@ import sentry_sdk
 
 from src.application.exceptions.payment import (
     PaymentNotFoundByExternalException,
+    PaymentReceiptMismatch,
     PaymnetNotFountPurposeException,
 )
-from src.application.exceptions.ad import AdNotFoundException
-from src.application.exceptions.publication import PublicationNotFoundException
 from src.application.exceptions.user import UserNotFoundException
 from src.application.ports.ad.ad_repo import AdRepository
 from src.application.ports.balance.balance_ledger import BalanceLedger
@@ -39,12 +38,14 @@ from src.application.use_cases.publication_service.priority_publish_publication 
 )
 from src.domain.entities.balance_transaction import BalanceTransaction
 from src.domain.entities.payment import Payment, PaymentStatus
+from src.domain.entities.publication import Publication
+from src.domain.entities.user import User
 from src.domain.entities.publication_service import PublicationService
 from src.domain.enums.balance import BalanceTransactionKind
 from src.domain.enums.payment import PaymentPurpose
 from src.domain.enums.publication import PublicationStatus
 from src.domain.enums.publication_service import PublicationServiceType
-from src.domain.exceptions.publication import ServiceNotAllowed
+from src.domain.exceptions.publication import ServiceAlreadyAdded, ServiceNotAllowed
 from src.domain.services.publication.service_eligibility import (
     ensure_service_allowed_for_ad_type,
 )
@@ -59,6 +60,8 @@ logger = logging.getLogger(__name__)
 class ConfirmPaymentRequest(UseCaseRequest):
     external_id: str
     now_utc: datetime | None = None
+    stars_amount: int | None = None
+    payer_tg_id: int | None = None
 
 
 @dataclass(kw_only=True)
@@ -97,8 +100,13 @@ class ConfirmPaymentUseCase(UseCase[ConfirmPaymentRequest, None]):
 
         logger.info(
             f"[ConfirmPayment:loaded] payment_id={payment.id} status={payment.status} "
-            f"purpose={payment.purpose} meta={payment.meta}"
+            f"purpose={payment.purpose}"
         )
+
+        if command.stars_amount is not None and not payment.matches_stars_invoice(
+            command.stars_amount
+        ):
+            raise PaymentReceiptMismatch()
 
         if payment.status == PaymentStatus.PAID:
             logger.info(
@@ -106,13 +114,15 @@ class ConfirmPaymentUseCase(UseCase[ConfirmPaymentRequest, None]):
             )
             return
 
-        payment.mark_paid(now)
-        await self.payment_repo.save(payment)
-        logger.info(f"[ConfirmPayment:marked_paid] payment_id={payment.id}")
-
         user = await self.user_repo.get_by_id_for_update(payment.user_id)
         if user is None:
             raise UserNotFoundException(payment.user_id)
+        if command.stars_amount is not None and user.tg_id != command.payer_tg_id:
+            raise PaymentReceiptMismatch()
+
+        payment.mark_paid(now)
+        await self.payment_repo.save(payment)
+        logger.info(f"[ConfirmPayment:marked_paid] payment_id={payment.id}")
 
         extra: dict = {}
 
@@ -135,71 +145,59 @@ class ConfirmPaymentUseCase(UseCase[ConfirmPaymentRequest, None]):
                 raise PaymnetNotFountPurposeException(command.external_id)
             service_type = PublicationServiceType(service_type_raw)
 
-            publication = await self.publication_repo.get_by_id(payment.purpose_id)
-            if publication is None:
-                raise PublicationNotFoundException(payment.purpose_id)
-
-            ad = await self.ad_repo.get_by_id(publication.ad_id)
-            if ad is None:
-                raise AdNotFoundException(publication.ad_id)
+            publication = await self.publication_repo.get_by_id_for_update(
+                payment.purpose_id
+            )
+            ad = (
+                await self.ad_repo.get_by_id(publication.ad_id) if publication else None
+            )
+            if (
+                publication is None
+                or ad is None
+                or ad.user_id != user.id
+                or publication.status
+                in (PublicationStatus.CANCELED, PublicationStatus.REPLACED)
+                or (
+                    service_type == PublicationServiceType.PRIORITY_PUBLISH
+                    and publication.status
+                    not in (PublicationStatus.SCHEDULED, PublicationStatus.PUBLISHED)
+                )
+            ):
+                await self._compensate_purchase(
+                    user, payment, publication, "Публикация для услуги недоступна"
+                )
+                return
 
             try:
                 ensure_service_allowed_for_ad_type(
                     service_type=service_type, ad_type=ad.ad_type
                 )
-            except ServiceNotAllowed as e:
-                # AUD-19: внешний платёж уже реально поступил — money's in,
-                # отказать на этом этапе не вариант. Компенсируем на баланс,
-                # как и при конфликте слота (см. ветку SLOT ниже).
-                logger.error(
-                    f"[ConfirmPayment:service_not_allowed] payment_id={payment.id} "
-                    f"pub_id={publication.id} service_type={service_type}: {e} "
-                    f"— компенсируем {payment.amount} руб. на баланс"
+                definition = await self.service_def_repo.get_by_type(service_type)
+                default_params = (
+                    {"days": definition.duration_days}
+                    if definition.duration_days
+                    else {}
                 )
-                sentry_sdk.capture_exception(e)
-                user.top_up(payment.amount)
-                await self.user_repo.save(user)
-                # по этой записи отчёт исключает платёж из выручки: услуга не
-                # оказана, деньги остались у пользователя на балансе
-                await self.ledger.record(
-                    BalanceTransaction.of(
-                        user,
-                        amount=payment.amount,
-                        kind=BalanceTransactionKind.COMPENSATION,
-                        region_id=publication.region_id,
-                        payment_id=payment.id,
-                        publication_id=publication.id,
-                        description="Услуга недоступна для этого объявления",
-                    )
+
+                service = PublicationService(
+                    type=service_type,
+                    price_paid=payment.amount,
+                    params=default_params,
                 )
-                await self.transaction_manager.commit()
-                await self.payment_notifier.notify_user(
-                    payment,
-                    extra={
-                        "service_not_allowed": True,
-                        "compensated_amount": payment.amount,
-                    },
+                publication.add_service(service)
+            except (ServiceNotAllowed, ServiceAlreadyAdded):
+                await self._compensate_purchase(
+                    user, payment, publication, "Услуга недоступна или уже активна"
                 )
-                await self._teleport_back(payment)
                 return
 
-            definition = await self.service_def_repo.get_by_type(service_type)
-            default_params = (
-                {"days": definition.duration_days} if definition.duration_days else {}
-            )
-
-            service = PublicationService(
-                type=service_type,
-                price_paid=int(payment.amount),
-                params=default_params,
-            )
-            publication.add_service(service)
             await self.publication_repo.save(publication)
             await self.transaction_manager.commit()
             logger.info(
                 f"[ConfirmPayment:service_applied] pub_id={publication.id} type={definition.type}"
             )
 
+            effect_failed = False
             try:
                 if definition.type == PublicationServiceType.PRIORITY_PUBLISH:
                     await self.priority_publish(
@@ -216,6 +214,7 @@ class ConfirmPaymentUseCase(UseCase[ConfirmPaymentRequest, None]):
                         )
                     )
             except Exception as e:
+                effect_failed = True
                 # Деньги списаны и услуга уже ACTIVE (закоммичено выше) — если
                 # применение эффекта падает, НЕ роняем весь confirm_payment:
                 # пользователь должен получить уведомление и вернуться в диалог,
@@ -228,7 +227,8 @@ class ConfirmPaymentUseCase(UseCase[ConfirmPaymentRequest, None]):
 
             logger.info(f"[ConfirmPayment:before_notify] payment_id={payment.id}")
             await self.payment_notifier.notify_user(
-                payment, extra={"title": definition.title}
+                payment,
+                extra={"title": definition.title, "effect_failed": effect_failed},
             )
 
             try:
@@ -240,9 +240,7 @@ class ConfirmPaymentUseCase(UseCase[ConfirmPaymentRequest, None]):
                 # логах, если никто их не читает в реальном времени.
                 logger.error(f"[ConfirmPayment] admin notify failed: {e}")
                 sentry_sdk.capture_exception(e)
-            logger.info(
-                f"[ConfirmPayment:before_teleport] payment_id={payment.id} meta={payment.meta}"
-            )
+            logger.info(f"[ConfirmPayment:before_teleport] payment_id={payment.id}")
             await self._teleport_back(payment)
             logger.info(f"[ConfirmPayment:after_teleport] payment_id={payment.id}")
             return
@@ -261,9 +259,30 @@ class ConfirmPaymentUseCase(UseCase[ConfirmPaymentRequest, None]):
             return_data = payment.meta.get("return_data", {})
 
             if payment.purpose_id:
-                publication = await self.publication_repo.get_by_id(payment.purpose_id)
-                if publication is None:
-                    raise PublicationNotFoundException(payment.purpose_id)
+                publication = await self.publication_repo.get_by_id_for_update(
+                    payment.purpose_id
+                )
+                ad = (
+                    await self.ad_repo.get_by_id(publication.ad_id)
+                    if publication
+                    else None
+                )
+                if (
+                    publication is None
+                    or ad is None
+                    or ad.user_id != user.id
+                    or publication.status
+                    not in (PublicationStatus.AWAITING_PAYMENT, PublicationStatus.DRAFT)
+                    or publication.slot is None
+                    or publication.publish_at_utc is None
+                ):
+                    await self._compensate_purchase(
+                        user,
+                        payment,
+                        publication,
+                        "Слот для публикации недоступен или уже назначен",
+                    )
+                    return
 
                 # Оплаченный слот выдаётся всегда — даже если его уже занял
                 # другой пользователь (платный слот не эксклюзивный).
@@ -310,15 +329,44 @@ class ConfirmPaymentUseCase(UseCase[ConfirmPaymentRequest, None]):
         except Exception as e:
             logger.error(f"[ConfirmPayment] admin notify failed: {e}")
             sentry_sdk.capture_exception(e)
-        logger.info(
-            f"[ConfirmPayment:before_teleport] payment_id={payment.id} meta={payment.meta}"
-        )
+        logger.info(f"[ConfirmPayment:before_teleport] payment_id={payment.id}")
         await self._teleport_back(payment)
         logger.info(f"[ConfirmPayment:after_teleport] payment_id={payment.id}")
 
         logger.info(
             f"[ConfirmPayment:done] external_id={command.external_id} purpose={payment.purpose}"
         )
+
+    async def _compensate_purchase(
+        self, user: User, payment: Payment, publication: Publication | None, reason: str
+    ) -> None:
+        user.top_up(payment.amount)
+        await self.user_repo.save(user)
+        transaction_id = await self.ledger.record(
+            BalanceTransaction.of(
+                user,
+                amount=payment.amount,
+                kind=BalanceTransactionKind.COMPENSATION,
+                region_id=publication.region_id if publication else None,
+                payment_id=payment.id,
+                publication_id=publication.id if publication else None,
+                description=reason,
+            )
+        )
+        await self.transaction_manager.commit()
+        logger.info(
+            "payment_compensated payment_id=%s user_id=%s transaction_id=%s amount=%s",
+            payment.id,
+            user.id,
+            transaction_id,
+            payment.amount,
+        )
+        await self.payment_notifier.notify_user(
+            payment,
+            extra={"service_not_allowed": True, "compensated_amount": payment.amount},
+        )
+        if payment.purpose != PaymentPurpose.SLOT:
+            await self._teleport_back(payment)
 
     async def _teleport_back(self, payment: Payment) -> None:
         return_to = payment.meta.get("return_to")
@@ -327,7 +375,7 @@ class ConfirmPaymentUseCase(UseCase[ConfirmPaymentRequest, None]):
 
         logger.info(
             f"[ConfirmPayment:teleport_check] return_to={return_to} "
-            f"return_state={return_state!r} return_data={return_data}"
+            f"return_state={return_state!r}"
         )
 
         if not return_to or not return_state:

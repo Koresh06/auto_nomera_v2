@@ -197,7 +197,8 @@ async def test_params_without_ledger_rows():
     await coro
     params = dict(writer.workbook.params)
     assert params["Регионы"] == "Все регионы"
-    assert "журнал ведётся" in params["Учёт"]
+    assert "Журнал пока пуст" in params["Учёт"]
+    assert "Покрытие более ранних операций неизвестно" in params["Учёт"]
 
 
 async def test_preview_counts_only_row_sections():

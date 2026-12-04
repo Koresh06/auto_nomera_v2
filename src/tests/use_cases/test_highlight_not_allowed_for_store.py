@@ -62,6 +62,8 @@ class FakePublicationRepo:
     async def get_by_id(self, publication_id: int) -> Publication | None:
         return self._pub if self._pub.id == publication_id else None
 
+    get_by_id_for_update = get_by_id
+
     async def save(self, publication: Publication) -> None:
         self.saved.append(publication)
 

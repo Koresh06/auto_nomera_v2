@@ -20,7 +20,7 @@ config = context.config
 # Interpret the config file for Python logging.
 # This line sets up loggers basically.
 
-config.set_main_option("sqlalchemy.url", settings.db.postgres.url)
+config.set_main_option("sqlalchemy.url", settings.db.postgres.url.replace("%", "%%"))
 
 # add your model's MetaData object here
 # for 'autogenerate' support

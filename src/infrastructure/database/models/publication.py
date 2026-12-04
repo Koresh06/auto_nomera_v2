@@ -158,16 +158,14 @@ class PublicationModel(BaseModel, CreatedAtMixin, UpdatedAtMixin):
 
         # синхронизируем services
         existing = {s.id: s for s in (model.services or [])}
-        new_services = []
         for svc in pub.services:
             if svc.id and svc.id in existing:
                 # обновляем существующую
                 existing[svc.id].status = svc.status
                 existing[svc.id].params = svc.params
-                new_services.append(existing[svc.id])
             else:
                 # добавляем новую
-                new_services.append(
+                model.services.append(
                     PublicationServiceModel(
                         type=svc.type,
                         status=svc.status,
@@ -175,4 +173,3 @@ class PublicationModel(BaseModel, CreatedAtMixin, UpdatedAtMixin):
                         params=svc.params or {},
                     )
                 )
-        model.services = new_services

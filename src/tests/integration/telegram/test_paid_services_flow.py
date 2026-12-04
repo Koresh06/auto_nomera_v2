@@ -256,7 +256,7 @@ async def test_service_without_balance_opens_payment_for_its_price(world, sessio
 
     from src.tests.integration.telegram.harness import settle
 
-    await u.pay_stars(payload=payment.external_id, stars=1)
+    await u.pay_stars(payload=payment.external_id, stars=payment.meta["stars_amount"])
     await settle()
 
     [pub] = await _pubs(session)

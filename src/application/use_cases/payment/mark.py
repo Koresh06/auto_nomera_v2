@@ -18,7 +18,9 @@ class MarkPaymentFailedUseCase(UseCase[MarkPaymentFailedRequest, None]):
     transaction_manager: TransactionManager
 
     async def __call__(self, command: MarkPaymentFailedRequest) -> None:
-        payment = await self.payment_repo.get_by_external_id(command.external_id)
+        payment = await self.payment_repo.get_by_external_id_for_update(
+            command.external_id
+        )
         if payment is None:
             raise PaymentNotFoundByExternalException(command.external_id)
         if payment.status == PaymentStatus.PAID:

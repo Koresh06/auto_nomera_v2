@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from decimal import Decimal
+from uuid import UUID
 
 from src.application.exceptions.service_definition import ServiceNotAvailableException
 from src.application.exceptions.user import UserNotFoundException
@@ -19,6 +20,7 @@ from src.infrastructure.database.transaction_manager.base import TransactionMana
 class BuyPrePublicationServiceRequest(UseCaseRequest):
     user_id: int
     days: int = 30
+    request_id: UUID | None = None
 
 
 @dataclass(kw_only=True)
@@ -39,6 +41,12 @@ class BuyPrePublicationServiceUseCase(UseCase[BuyPrePublicationServiceRequest, N
         if user is None:
             raise UserNotFoundException
 
+        if command.request_id is not None and await self.ledger.get_by_request_id(
+            command.request_id
+        ):
+            await self.transaction_manager.rollback()
+            return
+
         price = Decimal(definition.price)
         user.charge(price)
         user.activate_pre_publication(days=command.days)
@@ -47,6 +55,7 @@ class BuyPrePublicationServiceUseCase(UseCase[BuyPrePublicationServiceRequest, N
             BalanceTransaction.of(
                 user,
                 amount=-price,
+                request_id=command.request_id,
                 kind=BalanceTransactionKind.PRE_PUBLICATION_PURCHASE,
                 description=f"{definition.title}, {command.days} дн.",
             )

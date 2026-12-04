@@ -30,6 +30,13 @@ class Payment(Entity):
             PaymentMethod.MANUAL_CARD: "💳 Карта (вручную)",
         }.get(self.method, self.method.value)
 
+    def matches_stars_invoice(self, amount: int) -> bool:
+        return (
+            self.method == PaymentMethod.TELEGRAM_STARS
+            and amount > 0
+            and self.meta.get("stars_amount") == amount
+        )
+
     def mark_paid(self, now: datetime) -> None:
         self.status = PaymentStatus.PAID
         self.paid_at = now

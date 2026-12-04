@@ -1,3 +1,4 @@
+from uuid import NAMESPACE_URL, uuid5
 from datetime import date, time
 from decimal import Decimal
 import logging
@@ -11,6 +12,7 @@ from dishka.integrations.aiogram_dialog import inject, FromDishka
 
 from src.application.dtos.publication import PublicationDTO
 from src.application.dtos.service_definition import ServiceDefinitionDTO
+from src.application.ports.balance.balance_ledger import BalanceLedger
 from src.application.use_cases.ad.cancel_ad_draft_reminder import (
     CancelAdDraftReminderRequest,
 )
@@ -37,6 +39,7 @@ from src.application.use_cases.publication_service.priority_publish_publication 
 from src.application.use_cases.slots.release_hold import ReleaseHoldRequest
 from src.application.use_cases.user.get_by_tg_id import GetTgIdRequest
 from src.domain.enums.ad import AdStatus, AdType
+from src.domain.enums.balance import BalanceTransactionKind
 from src.domain.enums.payment import PaymentPurpose
 from src.domain.enums.publication import PublicationStatus
 from src.domain.enums.publication_service import (
@@ -131,6 +134,7 @@ async def on_pick_slot(
     dialog_manager: DialogManager,
     item_id: str,
     mediator: FromDishka[Mediator],
+    ledger: FromDishka[BalanceLedger],
 ) -> None:
     user: UserDTO = await mediator.handle(
         GetTgIdRequest(tg_id=dialog_manager.event.from_user.id)
@@ -191,36 +195,47 @@ async def on_pick_slot(
 
     if is_paid_slot:
         amount = region.settings.paid_slot_price
-        if user.balance >= amount:
+        request_id = uuid5(
+            NAMESPACE_URL,
+            f"telegram:slot:{user.id}:{slot.region_id}:{item_id}:{dialog_manager.current_context().id}",
+        )
+        try:
             charged: bool = await mediator.handle(
                 ConfirmPaidSlotFromBalanceRequest(
                     user_id=user.id,
                     slot=slot,
                     amount=amount,
+                    request_id=request_id,
                 )
             )
-
-            if not charged:
-                # второй тап по той же кнопке: деньги и переход в окно
-                # подтверждения уже сделал первый
-                await callback.answer()
-                return
-
-            dialog_manager.dialog_data["region_id"] = slot.region_id
-            dialog_manager.dialog_data["slot_day"] = slot.local_day.isoformat()
-            dialog_manager.dialog_data["slot_time"] = slot.local_time.strftime("%H:%M")
-            dialog_manager.dialog_data["is_paid"] = True
-
-            await callback.answer(
-                f"💰 Списано {amount} руб. с баланса.", show_alert=True
-            )
-            await dialog_manager.next()
-            return
-        else:
+        except InsufficientBalance:
             await _start_slot_payment(
                 dialog_manager, callback, mediator, user, region, slot
             )
             return
+
+        if not charged:
+            previous = await ledger.get_by_request_id(request_id)
+            if (
+                previous is None
+                or previous.user_id != user.id
+                or previous.kind != BalanceTransactionKind.SLOT_PURCHASE
+            ):
+                await callback.answer()
+                return
+            amount = -previous.amount
+
+        dialog_manager.dialog_data["region_id"] = slot.region_id
+        dialog_manager.dialog_data["slot_day"] = slot.local_day.isoformat()
+        dialog_manager.dialog_data["slot_time"] = slot.local_time.strftime("%H:%M")
+        dialog_manager.dialog_data["is_paid"] = True
+
+        amount_display = f"{amount:.2f}".rstrip("0").rstrip(".")
+        await callback.answer(
+            f"💰 Списано {amount_display} руб. с баланса.", show_alert=True
+        )
+        await dialog_manager.next()
+        return
 
     dialog_manager.dialog_data["region_id"] = slot.region_id
     dialog_manager.dialog_data["slot_day"] = slot.local_day.isoformat()
@@ -467,13 +482,20 @@ async def on_service_paid_selected(
     if user.balance >= price_decimal:
         # хватает баланса — покупаем сразу как раньше
         try:
-            await mediator.handle(
+            purchased: bool = await mediator.handle(
                 BuyPublicationServiceRequest(
                     publication_id=pub_id,
                     service_type=service_type,
                     user_id=user.id,
+                    request_id=uuid5(
+                        NAMESPACE_URL,
+                        f"telegram:service:{user.id}:{pub_id}:{service_type.value}:{dialog_manager.current_context().id}",
+                    ),
                 )
             )
+            if not purchased:
+                await callback.answer("Эта покупка уже обработана.")
+                return
         except InsufficientBalance:
             await start_payment(
                 dialog_manager,

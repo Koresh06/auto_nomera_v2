@@ -40,6 +40,7 @@ class SQLAlchemyPaymentRepo(PaymentRepository):
             select(PaymentModel)
             .where(PaymentModel.external_id == external_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         result = await self.session.execute(query)
         model = result.scalar_one_or_none()

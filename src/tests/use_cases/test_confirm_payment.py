@@ -80,6 +80,8 @@ class FakePublicationRepo:
             return self._publication
         return None
 
+    get_by_id_for_update = get_by_id
+
     async def save(self, publication: Publication) -> None:
         self.saved.append(publication)
 

@@ -33,7 +33,7 @@ class UserModel(BaseModel, CreatedAtMixin, UpdatedAtMixin):
     phone: Mapped[str | None] = mapped_column(VARCHAR(16), nullable=True)
     role: Mapped[UserRole] = mapped_column(SaEnum(UserRole), default=UserRole.USER)
     balance: Mapped[Decimal] = mapped_column(
-        NUMERIC(12, 2), default=0.00, server_default="0.00"
+        NUMERIC(12, 2), default=Decimal("0.00"), server_default="0.00"
     )
     is_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
     is_payment_blocked: Mapped[bool] = mapped_column(

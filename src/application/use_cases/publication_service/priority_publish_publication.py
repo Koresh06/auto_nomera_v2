@@ -44,6 +44,9 @@ class PriorityPublishPublicationUseCase(
             None,
         )
 
+        if service is None:
+            return
+
         if publication.status == PublicationStatus.SCHEDULED:
             await self.scheduler.cancel_publication(publication_id=publication.id)
             await self.scheduler.schedule_publish_now(publication_id=publication.id)

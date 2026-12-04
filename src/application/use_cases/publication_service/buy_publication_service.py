@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from decimal import Decimal
+from uuid import UUID
 
 from src.application.exceptions.ad import AdNotFoundException
 from src.application.exceptions.publication import PublicationNotFoundException
@@ -29,10 +30,11 @@ class BuyPublicationServiceRequest(UseCaseRequest):
     service_type: PublicationServiceType
     user_id: int
     params: dict | None = None
+    request_id: UUID | None = None
 
 
 @dataclass(kw_only=True)
-class BuyPublicationServiceUseCase(UseCase[BuyPublicationServiceRequest, None]):
+class BuyPublicationServiceUseCase(UseCase[BuyPublicationServiceRequest, bool]):
     user_repo: UserRepository
     publication_repo: PublicationRepository
     ad_repo: AdRepository
@@ -40,12 +42,24 @@ class BuyPublicationServiceUseCase(UseCase[BuyPublicationServiceRequest, None]):
     service_def_repo: ServiceDefinitionRepository
     transaction_manager: TransactionManager
 
-    async def __call__(self, command: BuyPublicationServiceRequest) -> None:
+    async def __call__(self, command: BuyPublicationServiceRequest) -> bool:
         definition = await self.service_def_repo.get_by_type(command.service_type)
         if not definition.is_active:
             raise ServiceNotAvailableException()
 
-        publication = await self.publication_repo.get_by_id(command.publication_id)
+        user = await self.user_repo.get_by_id_for_update(command.user_id)
+        if user is None:
+            raise UserNotFoundException
+
+        if command.request_id is not None and await self.ledger.get_by_request_id(
+            command.request_id
+        ):
+            await self.transaction_manager.rollback()
+            return False
+
+        publication = await self.publication_repo.get_by_id_for_update(
+            command.publication_id
+        )
         if publication is None:
             raise PublicationNotFoundException(command.publication_id)
 
@@ -64,35 +78,32 @@ class BuyPublicationServiceUseCase(UseCase[BuyPublicationServiceRequest, None]):
             service_type=command.service_type, ad_type=ad.ad_type
         )
 
-        user = await self.user_repo.get_by_id_for_update(command.user_id)
-        if user is None:
-            raise UserNotFoundException
+        default_params = (
+            {"days": definition.duration_days} if definition.duration_days else {}
+        )
+        params = {**default_params, **(command.params or {})}
 
         price = Decimal(definition.price)
+        service = PublicationService(
+            type=command.service_type,
+            price_paid=price,
+            params=params,
+        )
+        publication.add_service(service)
         user.charge(price)
         await self.user_repo.save(user)
         await self.ledger.record(
             BalanceTransaction.of(
                 user,
                 amount=-price,
+                request_id=command.request_id,
                 kind=BalanceTransactionKind.SERVICE_PURCHASE,
                 region_id=publication.region_id,
                 publication_id=publication.id,
                 description=definition.title,
             )
         )
-
-        default_params = (
-            {"days": definition.duration_days} if definition.duration_days else {}
-        )
-        params = {**default_params, **(command.params or {})}
-
-        service = PublicationService(
-            type=command.service_type,
-            price_paid=definition.price,
-            params=params,
-        )
-        publication.add_service(service)
         await self.publication_repo.save(publication)
 
         await self.transaction_manager.commit()
+        return True
