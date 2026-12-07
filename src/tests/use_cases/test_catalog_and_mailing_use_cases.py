@@ -315,6 +315,7 @@ async def test_execute_mailing_to_all_regions_dedupes_shared_channel():
 
     assert len(queue.enqueued) == 1
     assert queue.enqueued[0][1][0] == [-100111, -100222]
+    assert queue.enqueued[0][1][-1] == 3
 
 
 async def _async_value(value):

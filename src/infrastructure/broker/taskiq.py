@@ -88,6 +88,7 @@ def register_taskiq_tasks(broker, *, container):
         total_batches: int,
         mail_type_label: str,
         mailing_id: str,
+        region_count: int | None = None,
     ) -> None:
         async with container() as request_container:
             notifications = await request_container.get(NotificationService)
@@ -127,14 +128,24 @@ def register_taskiq_tasks(broker, *, container):
                 failed = _get("failed")
                 total = success + blocked + failed
 
-                await notifications.notify_admins(
-                    text=(
-                        f"✅ Рассылка <b>{mail_type_label}</b> завершена\n\n"
+                if region_count is not None:
+                    report = (
+                        f"🌍 Регионов с каналом: <b>{region_count}</b>\n"
+                        f"📢 Уникальных каналов в рассылке: <b>{total}</b>\n"
+                        f"📬 Успешных отправок в каналы: <b>{success}</b>\n"
+                        f"🚫 Доступ запрещён: <b>{blocked}</b>\n"
+                        f"❌ Другие ошибки: <b>{failed}</b>"
+                    )
+                else:
+                    report = (
                         f"📬 Доставлено: <b>{success}</b>\n"
                         f"🚫 Заблокировали бота: <b>{blocked}</b>\n"
                         f"❌ Другие ошибки: <b>{failed}</b>\n"
                         f"👥 Всего: <b>{total}</b>"
-                    ),
+                    )
+
+                await notifications.notify_admins(
+                    text=f"✅ Рассылка <b>{mail_type_label}</b> завершена\n\n{report}",
                 )
                 await redis.delete(key)
 

@@ -236,6 +236,22 @@ async def test_mailing_batch_does_not_report_before_last_batch(env):
     assert int(await redis.hget("mailing_result:mid-2", "done_batches")) == 1
 
 
+async def test_channel_mailing_report_counts_regions_channels_and_successes(env):
+    queue, _, notifications, *_ = env
+    for idx in (1, 2):
+        notifications._result = {"success": idx - 1, "blocked": 2 - idx, "failed": 0}
+        await queue.enqueue(
+            task_name="execute_mailing_batch",
+            args=([-100 - idx], 10, 20, idx, 2, "Во все каналы", "mid-channels", 3),
+        )
+
+    (report,) = notifications.admin_texts
+    assert "Регионов с каналом: <b>3</b>" in report
+    assert "Уникальных каналов в рассылке: <b>2</b>" in report
+    assert "Успешных отправок в каналы: <b>1</b>" in report
+    assert "Доступ запрещён: <b>1</b>" in report
+
+
 async def test_draft_reminder_swallows_blocked_bot(env):
     queue, _, notifications, *_ = env
     notifications._exc = TelegramForbiddenError(

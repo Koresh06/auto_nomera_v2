@@ -130,8 +130,15 @@ class AiogramNotificationService(NotificationService):
                         message_id=message_id,
                     )
                 )
-            except TelegramForbiddenError:
+            except TelegramForbiddenError as exc:
                 blocked += 1
+                logger.info(
+                    "[Broadcast] copy forbidden source=%s message_id=%s destination=%s: %s",
+                    from_chat_id,
+                    message_id,
+                    chat_id,
+                    exc,
+                )
             except TelegramAPIError as exc:
                 logger.warning(
                     "[Broadcast] copy failed source=%s message_id=%s destination=%s: %s",
